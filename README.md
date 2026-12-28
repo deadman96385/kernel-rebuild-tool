@@ -1,96 +1,75 @@
-# kernel-rebuild
+# Kernel Rebuild
 
-A skill for Claude Code and Codex, plus a tool, for rebuilding a phone or tablet's stock kernel and vendor modules from source when the maker's source is missing or incomplete.
+Rebuild Android kernels, vendor modules, and device trees from donor sources. Compare the results with stock firmware and assemble separate Git repositories that build together with Kbuild or Kleaf.
 
-It builds each vendor module from similar devices' published source ("donors"), compares the result with the stock binary, and ranks what is left. The AI agent handles what needs judgment: finding donors, explaining differences and writing the missing code.
+Run the CLI directly. For Codex or Claude Code, copy this repository into your skills directory as `kernel-rebuild`. See the [skill](SKILL.md) and [starter prompt](STARTER.md).
 
-## Preserve the donor layout
+## Quick start
 
-Keep recovery files in a separate device folder. Record each donor workspace, Git pin and native mount before selecting modules. The [workspace guide](references/workspaces.md) covers multi-repository GKI trees, legacy Kbuild, mixed donors, binary review and offline release checks.
+On Linux or WSL2 with Python 3.10+, compare two ARM or ARM64 modules from the repository root. Substitute your own paths.
 
-| Phase | Commands | Evidence |
-| --- | --- | --- |
-| Discovery | `facts`, `layout`, `doctor` | Stock inventory, project roles and pins |
-| Recovery | `native`, `sweep`, `edit`, `try`, `adopt` | Native trial, isolated comparisons and patches |
-| Planning | `placement`, `dependencies` | Owner, package, dependencies and conflicts |
-| Assembly | `assemble --dry-run`, `assemble`, `manifest` | New local repos and pinned Android manifest |
-| Verification | `release-check`, `release-check --require-match` | Clean build and per-copy differences |
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+python3 -m pip install -r requirements.txt
+python3 kr.py compare stock/driver.ko rebuilt/driver.ko
+```
 
-A successful native build can still differ from stock. Hardware testing is recorded separately. No command publishes a repository.
+Add `--json` for per-function details. A match returns exit code 0. A difference returns 1.
 
-For a standalone Kbuild device tree build, start with the [Linux 4.18 example](examples/linux-4.18.toml) and run `python3 kr.py -d device.toml native linux --dtbs-only`. The [workspace guide](references/workspaces.md#legacy-device-trees) covers ARM, ARM64, artifact checks and output paths.
+Full builds need Git, Make, `patch`, a kernel toolchain, and tens of gigabytes on a Linux filesystem. Avoid spaces in build paths. Use trusted donors since build rules execute code.
 
-## What to expect
+```sh
+device="$HOME/kernel-projects/my-device"
+mkdir -p "$device"
+cp device.example.toml "$device/device.toml"
+```
 
-- On one MediaTek Android 16 device, the first automatic pass over 421 modules matched 170 exactly in about 6.5 minutes on a fast desktop. The rest needs agent work, which can take many hours and a lot of tokens.
-- A match means the binary equals stock. It is **not** a hardware test. Nothing made with this kit has been booted yet.
-- Tested on MediaTek with kernels 6.12 (ARM64, full workflow) and 4.19 (ARM32, checks and comparison only). Other chips and versions may need fixes.
+In the copied [template](device.example.toml), point `stock.modules` at extracted `.ko` files grouped by partition. Set `stock.kernel` to an extracted `Image` or `zImage`, or omit it. Relative paths resolve under `work`. Keep captures private.
 
-## You need
+```sh
+python3 kr.py -d "$device/device.toml" facts
+```
 
-- Linux, or Windows with WSL. macOS is not supported.
-- Python 3.10 or newer, `git`, `make`, `patch`, and the usual kernel build packages.
-- The device's firmware: at least the boot image and all vendor `.ko` files.
-- Tens of GB of free space on a Linux filesystem. Donor sources can sit on a slower disk.
-- Claude Code or Codex. Ghidra helps for modules without source.
+Use `reports/facts.json` and `reports/modules.tsv` to [find donors](references/finding-donors.md). Pin their Git revisions and build the base kernel before running `doctor`.
 
-## Install
+## Command reference
 
-1. Install the Python packages inside Linux or WSL, from this folder:
+Run `python3 kr.py -d DEVICE.toml COMMAND`. Append `--help` to any command for options.
 
-   ```
-   python3 -m pip install --user -r requirements.txt
-   ```
-
-   If pip refuses with "externally-managed-environment", use your distribution's packages, for example `sudo apt install python3-pyelftools`.
-
-2. Copy this whole `kernel-rebuild` folder into the skills folder of your tool, then restart it:
-
-   | Tool | Linux or WSL | Windows |
-   | --- | --- | --- |
-   | Claude Code | `~/.claude/skills/` | `%USERPROFILE%\.claude\skills\` |
-   | Codex | `~/.codex/skills/` | `%USERPROFILE%\.codex\skills\` |
-
-   Use the column for where the tool itself runs. Regular Claude or ChatGPT chats cannot use it, because it needs your files and compilers.
-
-3. Optional check. It needs `clang` and `gcc-aarch64-linux-gnu`, and skips the parts whose compiler is missing:
-
-   ```
-   python3 -m unittest discover -s tests -v
-   ```
-
-## Start
-
-Open [STARTER.md](STARTER.md), fill in the lines at the top, and paste the prompt into a new session in an empty project folder.
-
-To use the tool by hand, copy [device.example.toml](device.example.toml) to `device.toml`, edit it, and run `python3 kr.py --help`.
-
-## Local integration tests
-
-Start with the [SN515AR](examples/sn515ar.toml) or [MID7021](examples/mid7021.toml) example and adapt the paths to your own captures. The offline suite creates temporary Git projects. The four device checks in [test_devices.py](tests/test_devices.py) are opt-in. They read local device configurations and prepared build outputs. Keep the captures and source trees outside this repository.
-
-- Set `KR_SN515AR` to a split workspace device TOML with the selected module lists and provider mappings. Set `KR_SN515AR_BUILD` to the build root containing `out/sn515ar/dist`. The stock folder must include base, overlay and merged captures for slots a and b.
-- Set `KR_MID7021` to a base-only ARM workspace with the 4.19 vendor defconfig and complete vendor stock inventory. Set `KR_MID7021_BUILD` to a build root with `out/kernel` and `vendor/mediatek/kernel_modules/connectivity`. The test checks that the two known omissions are reported.
-
-Run `python3 tests/test_devices.py -v` after setting the variables. Only run probes against trusted build rules.
-
-## Safety
-
-- The tool never flashes or changes a device. If you flash a result yourself, keep a way back to stock and know your device's unlock and rollback rules.
-- Building a donor runs its build files on your computer. Only use sources you trust.
-- Firmware dumps can contain personal data and the maker's proprietary files. Do not publish them, and check what you may share before publishing a result.
-
-## Files
-
-| File | Purpose |
+| Commands | Purpose |
 | --- | --- |
-| `SKILL.md` | The workflow the agent follows |
-| `STARTER.md` | Prompt for a new device |
-| `kr.py`, `krlib/` | The tool |
-| `profiles/` | Reviewable platform mount defaults |
-| `references/` | How to find donors, and what each kind of mismatch means |
-| `device.example.toml` | Settings for one device |
+| `facts`, `doctor` | Inventory firmware and check the base config, compiler, symbols, and version checksums. |
+| `layout`, `native` | Inspect project mounts and prebuilts. Build a pinned workspace in a disposable checkout. |
+| `sweep`, `leads` | Find local donor recipes, try build fixes, rank candidates, and locate missing sources. |
+| `edit`, `try`, `adopt` | Edit a private copy, rebuild it, and save the accepted recipe and patch. |
+| `compare`, `status` | Compare two modules without a device config. Regenerate `STATUS.md` from a sweep. |
+| `placement`, `dependencies` | Resolve repository ownership, shared inputs, and module providers. |
+| `assemble`, `manifest`, `release-check` | Create local repositories, pin their commits, and verify a fresh checkout. |
 
-## Feedback that helps
+## Split repositories
 
-Send the chip, kernel version, the `doctor` output and the last lines of `sweep`. Check them for private paths first.
+The [workspace guide](references/workspaces.md) covers mixed donors, binary approvals, and native builds. The MediaTek GKI profile uses this layout.
+
+```text
+common/                          Android common kernel
+kernel_device_modules-6.12/      Device drivers and board trees
+vendor/mediatek/kernel_modules/  Vendor packages
+```
+
+Preview with `assemble --dry-run`. After `assemble`, review and commit each project before running `manifest`. `release-check` verifies the build, providers, and declared artifacts. Add `--audit-only` to skip compilation or `--require-match` to reject stock differences. Nothing is pushed or flashed.
+
+## Tested configurations
+
+| Kernel | Architecture | Local results |
+| --- | --- | --- |
+| [Linux 4.18](examples/linux-4.18.toml) | ARM and ARM64 | MT6580 and MT8173 DTBs reproduced across two clean builds each. |
+| [MID7021 4.19.191](examples/mid7021.toml) | ARM | Built `zImage`, the MT6765 tree, and eight of ten vendor modules. One module matched. `fpsgo` and `hcnstub` remain missing. |
+| [SN515AR 6.12.38](examples/sn515ar.toml) | ARM64 | Android 16 Kleaf build covered all 502 stock module names. Of 518 packaged copies, 447 matched, 57 differed in metadata, nine in ABI, and five in code or data. |
+| [standalone device trees](references/workspaces.md#legacy-device-trees)|Any| install `device-tree-compiler` and configure the 4.18 example. Run `python3 kr.py -d device.toml native linux --dtbs-only`. Find retained outputs and hashes in `reports/dtbs.json`.|
+
+## Troubleshooting and tests
+
+A `match` means the normalized ELF comparison passed. Raw bytes, signatures, and local build labels can differ. See [mismatch causes](references/mismatch-causes.md) for `meta-diff`, `abi-diff`, and `code-diff`. For `invalid-elf`, check the input. For `build-failed` or `no-recipe`, inspect the build log or run `leads`.
+
+Run `python3 -m unittest discover -s tests -v` with Clang, AArch64 GCC, and `dtc`. For [device checks](tests/test_devices.py), point `KR_SN515AR` or `KR_MID7021` at your `device.toml` and `KR_SN515AR_BUILD` or `KR_MID7021_BUILD` at the build root.
