@@ -1,0 +1,147 @@
+"""device.toml loading. Everything device-specific lives there, never in code."""
+from fnmatch import fnmatchcase
+import os
+from pathlib import Path
+import re
+import subprocess
+
+try:
+    import tomllib
+except ModuleNotFoundError:          # Python < 3.11
+    try:
+        import tomli as tomllib
+    except ModuleNotFoundError:
+        from pip._vendor import tomli as tomllib
+
+
+class ConfigError(Exception):
+    pass
+
+
+def norm(name):
+    return name.replace("-", "_")
+
+
+def git(root, *args):
+    p = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True)
+    if p.returncode:
+        raise ConfigError(f"git {args[0]} in {root}: {p.stderr.strip()}")
+    return p.stdout.strip()
+
+
+class Donor:
+    def __init__(self, device, raw):
+        from .workspace import identifier
+        self.name = identifier(raw["name"])
+        self.workspace = raw.get("workspace", "")
+        self.mount = raw.get("mount", "")
+        self.role = raw.get("role", "other")
+        self.evidence = raw.get("evidence", "legacy")
+        self.links = raw.get("links", [])
+        self.path = device.expand_path(raw["path"])
+        self.rev = raw["rev"]
+        self.url = raw.get("url", "")
+        self.defconfig = raw.get("defconfig", [])
+        self.prefix = raw.get("source_prefix")
+
+    def check(self):
+        """A donor that is dirty or on another revision is not evidence."""
+        if not self.path.is_dir():
+            raise ConfigError(f"donor {self.name}: {self.path} is missing (git clone {self.url}, checkout {self.rev})")
+        if git(self.path, "rev-parse", "HEAD") != self.rev:
+            raise ConfigError(f"donor {self.name}: HEAD is not the pinned {self.rev}")
+        if git(self.path, "status", "--porcelain", "--untracked-files=no", "--", "."):
+            raise ConfigError(f"donor {self.name}: tracked files are modified. Keep edits in work/edits")
+
+
+class Device:
+    def __init__(self, path):
+        self.file = Path(path).resolve()
+        if not self.file.is_file():
+            raise ConfigError(f"{self.file} not found. Start from device.example.toml")
+        self.root = self.file.parent
+        self.raw = tomllib.loads(self.file.read_text(encoding="utf-8"))
+        self.name = self.raw["name"]
+        self.work = Path(os.path.expanduser(self.raw["work"]))
+        if not self.work.is_absolute():
+            self.work = self.root/self.work
+        if re.search(r"\s", str(self.work)):
+            raise ConfigError("work: Kbuild cannot use a path containing spaces")
+        stock, base = self.raw["stock"], self.raw["base"]
+        self.stock = self.expand_path(stock["modules"])
+        self.partitions = stock.get("partitions", [])
+        self.ignore = {norm(s) for s in stock.get("base_modules", [])}
+        self.stock_kernel = self.optional(stock.get("kernel"))
+        self.stock_config = self.optional(stock.get("config"))
+        self.stock_loaded = self.optional(stock.get("loaded"))
+        self.stock_dtb = self.optional(stock.get("dtb"))
+        self.base = self.expand_path(base["src"])
+        self.out = self.expand_path(base["out"])
+        self.base_rev = base.get("rev")
+        self.arch = base["arch"]
+        self.vars = self.raw.get("vars", {})
+        self.build = self.raw.get("build", {})
+        self.donors = [Donor(self, d) for d in self.raw.get("donor", [])]
+        from .workspace import projects
+        self.donors.extend(Donor(self, d) for d in projects(self))
+        if len({d.name for d in self.donors}) != len(self.donors):
+            raise ConfigError("donor names must be unique across workspaces")
+        mounts = [(d.workspace, d.mount) for d in self.donors if d.workspace]
+        if len(set(mounts)) != len(mounts):
+            raise ConfigError("duplicate workspace mount")
+        for donor in self.donors:
+            if donor.prefix is None and donor.workspace and donor.mount:
+                base_mount = next((p.mount for p in self.donors
+                                   if p.workspace == donor.workspace and p.role == "base"), None)
+                if base_mount and donor.role != "base":
+                    donor.prefix = os.path.relpath(donor.mount, base_mount)
+        self.rules = self.raw.get("rule", [])
+        self.reports = self.root/"reports"
+        self.modules = self.root/"modules"
+
+    def optional(self, value):
+        return self.expand_path(value) if value else None
+
+    def expand(self, value):
+        return value.replace("${work}", str(self.work)).replace("${root}", str(self.root))
+
+    def expand_path(self, value):
+        path = Path(os.path.expanduser(self.expand(value)))
+        return path if path.is_absolute() else self.work/path
+
+    def donor(self, name):
+        for d in self.donors:
+            if d.name == name:
+                return d
+        raise ConfigError(f"unknown donor {name}")
+
+    def environment(self):
+        env = dict(os.environ)
+        env.update({k: self.expand(str(v)) for k, v in self.build.get("env", {}).items()})
+        extra = [str(self.expand_path(p)) for p in self.build.get("path", [])]
+        env["PATH"] = os.pathsep.join(extra + [env["PATH"]])
+        return env
+
+    def make(self, *args):
+        return ["make", "-C", str(self.base), f"O={self.out}", f"ARCH={self.arch}",
+                *(self.expand(a) for a in self.build.get("make", [])), *args]
+
+    def expand_flag(self, flag):
+        return re.sub(r"\{project:([\w.+-]+)\}", lambda m: str(self.donor(m[1]).path), flag)
+
+    def freeze_flag(self, donor, flag):
+        paths = {str(p.path): "{project:"+p.name+"}" for p in self.donors}
+        paths[str(self.base)] = "{srctree}"
+        paths[str(donor.path)] = "{donor}"
+        for path in sorted(paths, key=len, reverse=True):
+            flag = re.sub(re.escape(path)+r"(?=/|$|\s)", lambda _: paths[path], flag)
+        return flag
+
+    def rules_for(self, stem):
+        """Flags learned from earlier diagnoses, matched by module stem."""
+        flags, configs = [], []
+        for rule in self.rules:
+            if any(fnmatchcase(stem, p) for p in rule["match"]):
+                flags += rule.get("flags", [])
+                configs += rule.get("config", [])
+        return flags, configs

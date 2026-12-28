@@ -1,0 +1,54 @@
+# MID7021 base-only audit. Add external donors and the native connectivity
+# Kbuild package before trying to assemble all vendor modules.
+name = "MID7021"
+work = "~/kernel-work/mid7021"
+
+[stock]
+modules = "stock/vendor/lib/modules"
+
+[base]
+src = "donors/kernel-4.19"
+out = "out/kernel"
+arch = "arm"
+rev = "db4e33609e7dfeb850fba7ccec19191316bc446a"
+
+[vars]
+kernel_version = "4.19"
+MTK_PLATFORM = "mt6765"
+
+[[workspace]]
+name = "tablet"
+root = "donors"
+profile = "mediatek-legacy"
+
+[[workspace.project]]
+name = "board"
+role = "base"
+defconfig = ["arch/arm/configs/mid7021_mq_32_defconfig"]
+rev = "db4e33609e7dfeb850fba7ccec19191316bc446a"
+
+[release]
+workspace = "tablet"
+directory = "release"
+
+[native]
+backend = "kbuild"
+kernel = "kernel-4.19"
+defconfig = "mid7021_mq_32_defconfig"
+goals = ["zImage", "mt6765.dtb"]
+external = ["vendor/mediatek/kernel_modules/connectivity"]
+path = ["prebuilts/clang/host/linux-x86/clang-r383902/bin", "prebuilts/gcc/linux-x86/arm/arm-linux-androideabi-4.9/bin"]
+make = [
+    "CROSS_COMPILE=arm-linux-androideabi-", "CC=clang", "LD=ld.lld",
+    "HOSTCC=gcc", "HOSTCFLAGS=-fcommon", "TARGET_BUILD_VARIANT=user",
+    "MTK_PLATFORM=mt6765", "MTK_CONSYS_ADIE=MT6631", "BT_PLATFORM=connac1x",
+    "CFG_FM_PLAT=mt6631", "CFG_FM_CHIP=mt6631", "CONFIG_FM_USER_LOAD=1",
+    "CONFIG_MTK_COMBO_WIFI_HIF=axi", "MTK_COMBO_CHIP=CONNAC", "WLAN_CHIP_ID=6765",
+    "MTK_ANDROID_WMT=y", "MTK_ANDROID_EMI=y", "MTK_WLAN_SERVICE=yes",
+]
+outputs = ["vendor/mediatek/kernel_modules/connectivity"]
+symvers = ["out/kernel/Module.symvers"]
+
+[native.artifacts]
+"out/kernel/arch/arm/boot/zImage" = "present"
+"out/kernel/arch/arm/boot/dts/mt6765.dtb" = "present"

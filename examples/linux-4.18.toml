@@ -1,0 +1,38 @@
+# Put a clean checkout of Linux v4.18 under work/donors/kernel-4.18.
+name = "mt8173-evb"
+work = "work"
+[stock]
+modules = "stock"
+[base]
+src = "donors/kernel-4.18"
+out = "out/kernel"
+arch = "arm64"
+rev = "94710cac0ef4ee177a63b5227664b38c95bbf703"
+
+[vars]
+kernel_version = "4.18"
+
+[[workspace]]
+name = "linux"
+root = "donors"
+profile = "mediatek-legacy"
+
+[[workspace.project]]
+name = "linux"
+role = "base"
+rev = "94710cac0ef4ee177a63b5227664b38c95bbf703"
+
+[release]
+workspace = "linux"
+kernel_only = true
+
+[native]
+backend = "kbuild"
+kernel = "kernel-4.18"
+defconfig = "defconfig"
+goals = ["mediatek/mt8173-evb.dtb"]
+make = ["CROSS_COMPILE=aarch64-linux-gnu-", "HOSTCFLAGS=-fcommon"]
+outputs = []
+
+[native.artifacts]
+"out/kernel/arch/arm64/boot/dts/mediatek/mt8173-evb.dtb" = "present"

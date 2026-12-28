@@ -1,0 +1,3 @@
+[mounts]
+base = "kernel-{version}"
+vendor_modules = "vendor/mediatek/kernel_modules"

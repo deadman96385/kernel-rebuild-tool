@@ -1,0 +1,4 @@
+[mounts]
+base = "common"
+device_modules = "msm-kernel"
+vendor_modules = "vendor/qcom/opensource"

@@ -1,0 +1,2 @@
+pyelftools>=0.29
+tomli>=2; python_version < "3.11"

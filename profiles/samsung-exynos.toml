@@ -1,0 +1,3 @@
+[mounts]
+base = "common"
+vendor_modules = "vendor/samsung"

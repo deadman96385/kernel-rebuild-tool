@@ -1,0 +1,75 @@
+# SN515AR source layout. Copy to a private device folder and set local paths.
+# The release manifest must contain the three pinned source projects below.
+name = "SN515AR"
+work = "~/kernel-work/sn515ar"
+
+[stock]
+modules = "stock"
+
+[base]
+src = "donors/kernel/common"
+out = "out/common"
+arch = "arm64"
+
+[vars]
+kernel_version = "6.12"
+MTK_PLATFORM = "mt6858"
+
+[[workspace]]
+name = "coosea"
+profile = "mediatek-gki"
+root = "donors/kernel"
+manifest = "manifests/default.xml"
+
+[release]
+workspace = "coosea"
+directory = "release"
+
+[[release.outputs]]
+donor = "android_kernel_modules_coosea_mt6858"
+file = "mt6858_modules.bzl"
+variable = "MT6858_IN_TREE_MODULES"
+project = "android_kernel_coosea_mt6858"
+
+[[release.outputs]]
+donor = "android_kernel_modules_coosea_mt6858"
+file = "mt6858_modules.bzl"
+variable = "SN515AR_SYSTEM_MODULES"
+project = "android_kernel_coosea_mt6858"
+
+[[release.outputs]]
+donor = "android_kernel_modules_coosea_mt6858"
+file = "mt6858_modules.bzl"
+variable = "MT6858_DEVICE_MODULES"
+project = "android_kernel_modules_coosea_mt6858"
+
+# Stock depends entries for this build use earlier provider names.
+[release.provider]
+device_apc_common_legacy = "device_apc_common"
+mcDrvModule = "mcDrvModule_ffa"
+mcupm_v3 = "mcupm"
+mediatek_drm = "mediatek_drm_v1"
+mm_monitor_platform_mt6993 = "mm_monitor_platform_mt6858"
+mtk_mmdebug_vcp_stub = "mtk_mmdebug_vcp"
+mtk_mmdvfs_v5 = "mtk_mmdvfs_v3"
+mtk_mminfra_util = "mtk_mminfra_util_dummy"
+pkvm_p1_dummy = "pkvm_p1_6858"
+vcp_status_v2 = "vcp_status"
+
+[release.binary]
+# Review the shipped inputs listed by layout and approve individual paths locally.
+
+[native]
+backend = "kleaf"
+target = "//kernel_device_modules-6.12:sn515ar_dist"
+outputs = ["out/sn515ar/dist"]
+symvers = ["out/sn515ar/dist/mt6858_Module.symvers"]
+# For a local Git mirror of the pinned Android build projects, uncomment both.
+# tool_manifest = "manifests/with-prebuilts.xml"
+# tool_root = "donors/kernel"
+
+[native.artifacts]
+"out/sn515ar/dist/Image" = "present"
+"out/sn515ar/dist/mt6858-sn515ar.dtb" = "544592c351c8a60142d8450ce2fba103e5ee1bcf18fc79a872f6a8c77ba4369a"
+"out/sn515ar/dist/sn515ar.dtbo" = "29075c0cdaa9f777e9d646a3f1ce475350f6ffd7a192062c902729a175c4caf1"
+"out/sn515ar/dist/mt6858-sn515ar-merged.dtb" = "0b2785af58ca55c62baba248cd78e19ca40ccfed5da251ed721ce1670b0be1e7"

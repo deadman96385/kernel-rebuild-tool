@@ -1,0 +1,75 @@
+# Copy into a device folder as device.toml. All device-specific facts live here.
+# Relative paths are below `work`. ~, ${work} and ${root} (this folder) are expanded.
+name = "Example device"
+work = "~/kernel-work/example"          # Linux filesystem, no spaces, tens of GB
+
+[stock]
+modules = "stock"                       # one folder per partition, containing the .ko files
+partitions = ["vendor_boot", "vendor_dlkm_a"]   # folders to rebuild. Others are only links. Omit for all
+base_modules = []                       # modules in those folders that the base kernel builds
+kernel = "stock/kernel"                 # Image or zImage from the boot image
+# config = "stock/config"               # only if the kernel has no embedded config
+# loaded = "stock/proc-modules.txt"     # /proc/modules or lsmod from the running device
+
+[base]
+src = "common"
+out = "out"                             # finished build with .config and Module.symvers
+rev = "0000000000000000000000000000000000000000"   # `facts` prints the short commit
+arch = "arm64"                          # or "arm"
+
+[vars]                                  # values for the donors' BUILD.bazel and Makefiles
+kernel_version = "6.12"
+MTK_PLATFORM = "mt6858"
+
+[build]
+make = ["LLVM=1"]
+path = ["clang/bin"]                    # put before $PATH
+includes = ["{srctree}", "{donor}/include", "{donor}/include/uapi"]
+
+[build.env]
+# KBUILD_GENDWARFKSYMS_STABLE = "1"     # Android 16 (6.12)
+
+# Best donor first. It can live on a slow disk: the kit only reads it.
+[[donor]]
+name = "vendor-a"
+url = "https://example.com/kernel.git"
+path = "/mnt/big/donors/vendor-a"
+rev = "0000000000000000000000000000000000000000"
+defconfig = ["arch/arm64/configs/vendor_defconfig"]
+source_prefix = "../kernel_device_modules-6.12"   # path the vendor built from. Affects __FILE__
+
+# The base kernel itself, last, for upstream modules the vendor ships.
+[[donor]]
+name = "base"
+path = "common"
+rev = "0000000000000000000000000000000000000000"
+defconfig = ["arch/arm64/configs/gki_defconfig"]
+
+# A cause that was found once and applies to several modules.
+# [[rule]]
+# match = ["snd-soc-*", "mtk-afe"]      # module names or globs
+# config = ["CONFIG_EXAMPLE"]           # treated as =m
+# flags = ["-DEXAMPLE=1", "-I{donor}/drivers/example", "shadow:linux/example.h"]
+
+# Filled in after the user tries a build on the device.
+# [boot_test]
+# result = "boots with stock modules, display and Wi-Fi work"
+# date = "2026-01-31"
+
+# For a split release replace the flat donor entries above with workspaces.
+# See references/workspaces.md for explicit projects, outputs, links and tools.
+# [[workspace]]
+# name = "reference"
+# profile = "mediatek-gki"
+# root = "donors/reference"
+# manifest = "manifests/reference.xml"
+#
+# [release]
+# workspace = "reference"
+# directory = "release"
+#
+# [native]
+# backend = "kleaf"
+# target = "//device:board_dist"
+# outputs = ["out/board/dist"]
+# symvers = ["out/board/dist/board_Module.symvers"]
