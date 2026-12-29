@@ -88,7 +88,7 @@ def zero_interval(visible, images, layout, region, total):
         delta = first-seq[0]
         end = seq[-1]+layout[section, seq[-1]][1]
         lo, hi = region[tag]
-        if (tag == "linked" and delta or not lo <= first < end+delta <= hi
+        if (tag == "linked" and delta or not lo <= first < end+delta <= hi or end-seq[0] > 256
                 or im.data[first-im.origin:end+delta-im.origin] != bytes(end-seq[0])):
             return
         for index, at in enumerate(seq):
@@ -109,13 +109,15 @@ def placement(source, caller, section, module, entries, claims, images, regions,
         return
     raw, refs = module.sections[section]
     zero = section == ".bss"
+    if zero and (raw or set(refs) != {("size", 0)}):
+        return
     total = refs.get(("size", 0), 0) if zero else len(raw)
     rows = sorted((x, n, length) for (s, i, x), (n, length) in entries.items() if s == section and not i)
     if not rows or rows[0][0] != 0:
         return
     tail = rows[-1][0]+rows[-1][2]
     if tail != total and not (section == ".rodata" and tail < total and raw[-1:] == b"\0"
-                              and raw[tail:-1].isalpha() and all(p < tail for p, _ in refs)):
+                              and raw[tail:-1].isalpha() and all(p+4 <= tail for p, _ in refs)):
         return
     visible = []
     end = 0
@@ -248,7 +250,49 @@ def verify(name, body, images, ordinary, entries, proofs):
     return result
 
 
-def inspect(unit, rows, tree, out, images, regions, layout, literals):
+def merged_constants(pairs, units, tree, out, images, regions, layout, **_):
+    """Prove shared SHF_MERGE constants from both contributing source files."""
+    from .scout_named_constants import sections
+    records = {}
+    for pair in pairs:
+        owners, payloads = {}, set()
+        for source, symbol in sorted(pair.items()):
+            path, module, entries, claims, _ = read_unit(units[source], tree, out)
+            keys = [k for k, v in entries.items() if v[0] == symbol]
+            cp.require(len(keys) == 1, "missing merged input")
+            key, = keys
+            sec, which, start = key
+            size = entries[key][1]
+            owner = Path(source).name
+            data, refs = module.sections[sec]
+            cp.require(not which and not start and size in (16, 32) and sec == f".rodata.cst{size}"
+                       and sections(path)[sec] == ("SHT_PROGBITS", 18, size) and not refs
+                       and 0 <= start <= len(data)-size and not start % size
+                       and claims[key] == (owner, symbol, size) and claims.files[owner] == layout.files[owner] == 1
+                       and symbol not in owners, "ambiguous merged input")
+            owners[symbol] = (source, key)
+            payloads.add(data[start:start+size])
+        cp.require(len(owners) == 2 and len(payloads) == 1, "different merged constants")
+        raw, = payloads
+        info = dict(members=owners, sha256=digest(raw), size=len(raw))
+        for side, im in zip(SIDES, images):
+            loc = im.data.find(raw)
+            addr = loc+im.origin
+            lo, hi = regions[".rodata"][side]
+            cp.require(loc >= 0 and im.data.find(raw, loc+1) == -1 and lo <= addr < addr+len(raw) <= hi
+                       and all(im.addresses.get(n) == {addr} for n in owners)
+                       and {n for n, addresses in im.addresses.items()
+                            if any(addr <= x < addr+len(raw) for x in addresses)} == owners.keys(),
+                       "wrong merged sites")
+            info[side] = dict(offset=loc)
+        for symbol, (source, key) in owners.items():
+            cp.require(layout.owners.get((Path(source).name, symbol)) == [(".rodata", addr, len(raw))]
+                       and (source, key) not in records, "wrong merged owner")
+            records[source, key] = dict(info, section=key[0])
+    return records
+
+
+def inspect(unit, rows, tree, out, images, regions, layout, literals, merged):
     path, module, entries, claims, bodies = read_unit(unit, tree, out)
     pending = {}
     for row in rows:
@@ -263,6 +307,10 @@ def inspect(unit, rows, tree, out, images, regions, layout, literals):
                                      regions, layout, function_literals=literals)
     for name, body in pending.items():
         proofs = {}
+        for key in targets(body)-ordinary[0].keys():
+            found = merged.get((unit["source"], key))
+            if found and key[2] == 0 and len([k for k in targets(body) if k[0] == key[0]]) == 1:
+                proofs[key[0]] = found
         wanted = {key[0] for key in targets(body)-ordinary[0].keys()} & PLAIN
         if ".data" in wanted:
             wanted.add(".rodata")
@@ -275,10 +323,53 @@ def inspect(unit, rows, tree, out, images, regions, layout, literals):
 
 def run(dev, spec, control):
     pins, units, jobs, context = load_control(dev, spec["primary"], spec["checkpoint"], control, spec["sources"])
+    merged = merged_constants(spec.get("merged", []), units, **context)
     results = {}
     for source, rows in sorted(jobs.items()):
-        for name, record in inspect(units[source], rows, **context):
+        for name, record in inspect(units[source], rows, merged=merged, **context):
             if record:
                 cp.require(name not in results, "duplicate section caller")
                 results[name] = dict(source=source, **record)
     return dict(control=control, inputs=pins, units=units, matches=results)
+
+
+def signature(report):
+    """Only link addresses and peer text bases may differ across the two controls."""
+    stable = {}
+    for name, record in report["matches"].items():
+        stable[name] = {k: v for k, v in record.items() if k not in ("linked", "sections")}
+        sections = stable[name]["sections"] = {}
+        for sec, data in record["sections"].items():
+            fields = sections[sec] = {k: v for k, v in data.items() if k != "linked"}
+            if "peers" in fields:
+                fields["peers"] = {k: v for k, v in fields["peers"].items() if k != "text_base"}
+            if "bracket" in fields:
+                fields["bracket"] = {k: v for k, v in fields["bracket"].items() if k != "linked"}
+    return digest(json.dumps(stable, sort_keys=True).encode())
+
+
+def paired(a, b, expected):
+    cp.require(a["control"] != b["control"] and a["matches"] and signature(a) == signature(b) == expected
+               and a["units"].keys() == b["units"].keys()
+               and all(a["inputs"][k] == b["inputs"][k] for k in ("stock", "summary", "inventory"))
+               and all(a["inputs"][k] != b["inputs"][k] for k in ("manifest", "objects", "image", "vmlinux")),
+               "inconsistent section comparisons")
+    for source, unit in a["units"].items():
+        other = b["units"][source]
+        cp.require(all(unit[k] == other[k] for k in ("source", "source_sha256", "object", "emitted_sha256"))
+                   and all(unit[k] != other[k] for k in ("command_sha256", "object_sha256")),
+                   f"insufficient independent evidence for {source}")
+    offsets = {r["stock"]["offset"] for r in a["matches"].values()}
+    cp.require(len(offsets) == len(a["matches"]), "aliased section callers")
+    return a["matches"]
+
+
+def replay(dev, spec, inputs, attachments):
+    reports = []
+    for control in spec["controls"]:
+        report = run(dev, spec, control)
+        filename = f"sections-{control}.json"
+        attachments[filename] = json.dumps(report, sort_keys=True, indent=2)+"\n"
+        inputs[filename] = digest(attachments[filename].encode())
+        reports.append(report)
+    return paired(*reports, spec["fingerprint"])

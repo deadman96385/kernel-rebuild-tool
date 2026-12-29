@@ -93,6 +93,9 @@ def run(dev, name, check=False):
     elif spec["method"] == "named-constants" and len(controls) == 2:
         from . import scout_named_constants
         matches = scout_named_constants.replay(dev, spec, inputs, attachments)
+    elif spec["method"] == "section-units" and len(controls) == 2:
+        from . import scout_sections
+        matches = scout_sections.replay(dev, spec, inputs, attachments)
     elif spec["method"] == "mov-halves" and len(controls) == 2:
         from . import scout_mov_halves
         matches = scout_mov_halves.replay(dev, spec, inputs, attachments)
