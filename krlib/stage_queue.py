@@ -6,7 +6,7 @@ from pathlib import Path
 import shutil
 import time
 
-from . import build, corpus_delta as delta, corpus_profile as cp, corpus_view, scout_queue, scout_reconcile
+from . import build, corpus_delta as delta, corpus_profile as cp, corpus_view, experiments, scout_queue, scout_reconcile
 from .config import Device, tomllib
 from .workspace import identifier
 
@@ -93,10 +93,11 @@ def stage(dev, run, checkpoint, name, *, worker_limit=None):
         profile.mkdir()
         shutil.copy2(dev.file, root/"original.toml")
         (root/"draft.toml").write_text(plan)
+        (root/"experiments.json").write_text(json.dumps(experiments.pins(dev.root), indent=1)+"\n")
         shutil.copytree(live, root/"baseline")
         print("baseline archived", time.ctime(), flush=True)
         trial = Device(dev.file)
-        trial.raw = tomllib.loads(plan)
+        trial.raw = dev.parse(plan)
         report = cp.run(trial, run, destination=profile, worker_limit=worker_limit)
         print("staged", report["overall"], time.ctime(), flush=True)
         snapshots = sorted((dev.work/"corpus-snapshots"/run).iterdir())
@@ -110,6 +111,8 @@ def stage(dev, run, checkpoint, name, *, worker_limit=None):
         for entry in snapshots:
             _, _, prior = delta.read(entry)
             print(entry.name, len(delta.changes(prior, current)), flush=True)
+        cp.require(experiments.unchanged(dev.root, json.loads((root/"experiments.json").read_text())),
+                   "an experiment changed during staging")
         cp.require(dev.file.read_text() == old and
                    build.digest(live/"summary.json") == build.digest(root/"baseline/summary.json"),
                    "live profile changed during staging")

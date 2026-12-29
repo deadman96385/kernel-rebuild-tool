@@ -879,8 +879,12 @@ def run(dev, run, check=False, *, destination=None, worker_limit=None):
             return pool.submit(fn, *args).result if pool else partial(fn, *args)
         modules = schedule(scan_modules, dev, run, check)
         scans = {n: schedule(scan_control, dev, run, n, manifest, blob, check) for n in names}
-        return assemble(dev, run, check, manifest, out, data, blob, modules, scans,
-                        destination=destination)
+        summary = assemble(dev, run, check, manifest, out, data, blob, modules, scans,
+                           destination=destination)
+    if not check:
+        from . import next_step
+        next_step.record(dev, run, summary)
+    return summary
 
 
 def assemble(dev, run, check, manifest, out, data, blob, module_job, scans, *, destination=None):

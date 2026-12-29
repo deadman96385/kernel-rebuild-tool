@@ -1,0 +1,46 @@
+"""Reach every standalone krlib tool from kr.py. New modules with a __main__ block appear by themselves."""
+import ast
+from pathlib import Path
+import re
+import runpy
+import sys
+import warnings
+
+from .config import ConfigError
+
+HERE = Path(__file__).resolve().parent
+# These run without a device file, or are copied into an exported bundle.
+NO_DEVICE = {"independent_build"}
+
+
+def index():
+    """Module name to (summary, how it takes the device)."""
+    found = {}
+    for path in sorted(HERE.glob("*.py")):
+        text = path.read_text(encoding="utf-8")
+        if not re.search(r'^if __name__ == "__main__":', text, re.M):
+            continue
+        doc = (ast.get_docstring(ast.parse(text)) or "").splitlines()
+        style = "none" if path.stem in NO_DEVICE else "option" if '"--device"' in text else "positional"
+        found[path.stem] = doc[0] if doc else "", style
+    return found
+
+
+def run(device, name, args):
+    name = name.replace("-", "_")
+    tools = index()
+    if name not in tools:
+        raise ConfigError(f"unknown tool {name}. Run `tool` for the list")
+    style = tools[name][1]
+    # Keep the module's own parser and checks. Its help works without a device.
+    prefix = [] if style == "none" or {"-h", "--help"} & set(args) else (
+        ["--device", str(device)] if style == "option" else [str(device)])
+    before = sys.argv
+    sys.argv = [f"kr.py tool {name}", *prefix, *args]
+    try:
+        with warnings.catch_warnings():
+            # Running a module that something else imported is fine here. Both copies only define functions.
+            warnings.filterwarnings("ignore", category=RuntimeWarning, module="runpy")
+            runpy.run_module("krlib."+name, run_name="__main__", alter_sys=False)
+    finally:
+        sys.argv = before

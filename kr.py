@@ -33,6 +33,7 @@
   audit-linked   inventory linked controls, global references and module versions
   audit-controls compare all functions in the linked control objects against both images
   explain-linked trace store order and local branch differences in imported ARM sources
+  next      read all reports, group what is open by cause and name the next command
   doctor    check that the base kernel is good enough to start (gate 1)
   compiler-trial  measure a candidate compiler on a small sample before any source work
   leads     find source files for modules no donor rule covers
@@ -459,6 +460,37 @@ def cmd_adopt(dev, args):
         raise SystemExit("not adopted, still open. Only a match or a pure debug-text difference counts: "+", ".join(failed))
 
 
+def cmd_tool(args):
+    from krlib import toolbox
+    if args.name:
+        return toolbox.run(args.device, args.name, args.args)
+    for name, (summary, _) in toolbox.index().items():
+        print(f"{name:22} {summary}")
+
+
+def cmd_explain_drift(dev, args):
+    from krlib import source_drift
+    with locked(dev):
+        report, rows = source_drift.run(dev, args.run, args.trial, minimum=args.minimum, only=args.only, check=args.check)
+    print(dict(report["scanned"]), dict(report["functions_by_difference"]))
+    print("functions, of which nothing else differs, cause")
+    for r in rows[:25]:
+        print(f"{r['functions']:4} {r['only_cause']:4} {r['cause']:12} {r['source']}\n          {r['hint']}\n          {r['examples']}")
+
+
+def cmd_scratch(dev, args):
+    from krlib import experiments
+    if not args.name:
+        for name, title, result in experiments.scratch_list(dev):
+            print(f"{name:28} {title}  =>  {result or 'no result written'}")
+        return
+    path = experiments.scratch(dev, args.name, args.title)
+    print(path, flush=True)
+    if args.run:
+        env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parent), PYTHONDONTWRITEBYTECODE="1")
+        raise SystemExit(subprocess.run([sys.executable, str(path), str(dev.file)], cwd=path.parent, env=env).returncode)
+
+
 GATED = {"sweep": "module", "recover": "kernel", "recover-unit": "kernel", "recover-adc": "kernel",
          "recover-policy": "kernel", "source-trial": "kernel", "calibrate-arm": "kernel", "link-trial": "kernel",
          "probe-module": "kernel"}
@@ -677,6 +709,23 @@ def main():
     s.add_argument("stock", type=Path)
     s.add_argument("trial", type=Path)
     sub.add_parser("facts")
+    s = sub.add_parser("next")
+    s.add_argument("run", nargs="?", help="census to read, default the latest")
+    s = sub.add_parser("tool", help="run any standalone krlib tool, or list them")
+    s.add_argument("name", nargs="?")
+    s.add_argument("args", nargs=argparse.REMAINDER)
+    s = sub.add_parser("explain-drift", help="find causes shared by several open functions in one source file")
+    s.add_argument("run")
+    s.add_argument("--trial", help="linked build to compare, default the primary run")
+    s.add_argument("--minimum", type=int, default=3)
+    s.add_argument("--only", default="", help="part of a source path")
+    s.add_argument("--check", action="store_true")
+    s = sub.add_parser("split-config", help="move experiment recipes from device.toml to experiments/")
+    s.add_argument("--apply", action="store_true")
+    s = sub.add_parser("scratch", help="create, list or run a one-off investigation script")
+    s.add_argument("name", nargs="?")
+    s.add_argument("--title", default="")
+    s.add_argument("--run", action="store_true")
     sub.add_parser("doctor")
     s = sub.add_parser("compiler-trial")
     s.add_argument("compiler", nargs="*", type=Path, help="candidate clang or its sandbox launcher. Omit to show the ranking")
@@ -718,6 +767,21 @@ def main():
         dev = None if args.command == "compare" else Device(args.device)
         if dev:
             gate(dev, args)
+        if args.command == "next":
+            from krlib import next_step
+            return next_step.show(dev, args.run)
+        if args.command == "tool":
+            return cmd_tool(args)
+        if args.command == "explain-drift":
+            return cmd_explain_drift(dev, args)
+        if args.command == "split-config":
+            from krlib import experiments
+            groups, before, after = experiments.migrate(dev, args.apply)
+            print(", ".join(f"{g} {n}" for g, n in groups.items()) or "nothing to move")
+            print(f"device.toml {before:,} -> {after:,} characters"+("" if args.apply else ". Nothing written, add --apply"))
+            return
+        if args.command == "scratch":
+            return cmd_scratch(dev, args)
         if args.command == "compiler-trial":
             return cmd_compiler_trial(dev, args)
         if args.command == "capture-module-sources":

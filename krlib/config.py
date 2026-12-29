@@ -60,7 +60,7 @@ class Device:
         if not self.file.is_file():
             raise ConfigError(f"{self.file} not found. Start from device.example.toml")
         self.root = self.file.parent
-        self.raw = tomllib.loads(self.file.read_text(encoding="utf-8"))
+        self.raw = self.parse(self.file.read_text(encoding="utf-8"))
         self.name = self.raw["name"]
         self.work = Path(os.path.expanduser(self.raw["work"]))
         if not self.work.is_absolute():
@@ -100,8 +100,14 @@ class Device:
                 if base_mount and donor.role != "base":
                     donor.prefix = os.path.relpath(donor.mount, base_mount)
         self.rules = self.raw.get("rule", [])
-        self.reports = self.root/"reports"
+        # Large inventories are slow on a Windows mount. `reports` can move them to a Linux folder.
+        self.reports = self.expand_path(self.raw["reports"]) if "reports" in self.raw else self.root/"reports"
         self.modules = self.root/"modules"
+
+    def parse(self, text):
+        """device.toml text combined with experiments/*.toml."""
+        from .experiments import merge
+        return merge(self.root, text)
 
     def optional(self, value):
         return self.expand_path(value) if value else None

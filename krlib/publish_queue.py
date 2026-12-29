@@ -5,8 +5,8 @@ import json
 from pathlib import Path
 import tempfile
 
-from . import build, corpus_delta as delta, corpus_view, scout_reconcile, stage_queue
-from .config import Device, tomllib
+from . import build, corpus_delta as delta, corpus_view, experiments, scout_reconcile, stage_queue
+from .config import Device
 from .corpus_profile import require, checked_file
 from .workspace import identifier
 
@@ -45,6 +45,9 @@ def plan(dev, run, checkpoint, root):
     """Reconstruct the allowed config change from the checked queue."""
     original = (root/"original.toml").read_bytes()
     require(dev.file.read_bytes() == original, "live configuration changed")
+    pins = root/"experiments.json"
+    require(experiments.unchanged(dev.file.parent, json.loads(pins.read_text()) if pins.is_file() else {}),
+            "an experiment changed since staging")
     queue = dev.raw["scout_queue"][checkpoint]
     _, dest = delta.basis(dev, run, checkpoint)
     controls = {}
@@ -70,7 +73,7 @@ def publish(dev, run, checkpoint, name, expected, *, apply=False):
     with kr.locked(dev):
         original, draft = plan(dev, run, checkpoint, root)
         trial = Device(dev.file)
-        trial.raw = tomllib.loads(draft.decode())
+        trial.raw = dev.parse(draft.decode())
         prior = delta.checkpoint(dev, run, checkpoint)
         corpus_view.write(live, dev.name, run, True)
         corpus_view.write(stage, dev.name, run, True)
