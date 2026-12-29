@@ -63,7 +63,7 @@ After a comparison rule changes, compare the old builds again before making new 
 | Output | What to do |
 |---|---|
 | `lines` | Only warning or log line numbers differ. Use the release stock was built from, or add a `#line` marker |
-| `addresses`, `references` | The linked layout differs, not the function. Fix the other causes first. A rest that never closes points at the linker version |
+| `addresses`, `references` | The linked layout differs, not the function. Fix the other causes first. A rest that never closes points at the linker version. See [match the final link](independent-source.md#match-the-final-link) |
 | `code` | Work on the source with `try_source` |
 | `settings absent` | Stock knows an option that the tree does not have. Its Kconfig entry and the code behind it are missing, even when the option is off |
 | `symbols linkage` | A function or variable is static on one side only |

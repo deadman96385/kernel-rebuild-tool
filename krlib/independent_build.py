@@ -4,6 +4,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 
@@ -53,6 +54,36 @@ def sdk_launcher(sdk, cfg):
     return sdk/"isolated-clang"
 
 
+def binutils_flags(folder, pins):
+    """Make variables for a pinned set of GNU binary utilities. The linker decides section and symbol layout."""
+    if not pins:
+        require(folder is None, "this bundle uses the installed binary utilities")
+        return []
+    require(folder is not None, "this bundle needs --binutils")
+    require(not any(c.isspace() for c in str(folder)), "unsafe binary utility path")
+    for name, entry in pins.items():
+        require(digest(folder/entry["file"]) == entry["sha256"], f"changed {entry['file']}")
+    return [f"{name}={folder/entry['file']}" for name, entry in sorted(pins.items())]
+
+
+KBUILD_FILTER = "ifdef KR_MODULES\nobj-m := $(filter $(KR_MODULES),$(obj-m))\nendif\n"
+
+
+def module_steps(steps, files):
+    """Check an ordered list of partial module builds. Each sees only the exports of the steps it names.
+
+    Vendors often build each folder of an external module package separately. Imports from a folder that a
+    build cannot see get no version record and no dependency entry in the finished module."""
+    done, used = [], []
+    for step in steps:
+        require(step.keys() == {"name", "files", "sees"} and re.fullmatch(r"[\w-]+", step["name"])
+                and step["name"] not in done and set(step["sees"]) <= set(done) and step["files"], "invalid module step")
+        done.append(step["name"])
+        used += step["files"]
+    require(sorted(used) == sorted(files), "module steps must cover every module once")
+    return steps
+
+
 def debug_flags(selection, run, sdk):
     """GNU as writes its own DWARF for .S inputs when clang uses -no-integrated-as."""
     if not selection.get("stable_debug_paths"):
@@ -68,11 +99,12 @@ def debug_flags(selection, run, sdk):
     return flags, flags+assembler
 
 
-def run(base, sdk, output, jobs):
+def run(base, sdk, output, jobs, binutils=None):
     recipe = json.loads((base/"build.json").read_bytes())
     require(jobs > 0 and not output.exists() and not output.is_relative_to(base)
             and not any(c.isspace() for c in str(output)), "choose a fresh output outside the source bundle")
     launcher = sdk_launcher(sdk, recipe["sdk"])
+    linker = binutils_flags(binutils, recipe.get("binutils"))
     inputs = base/"inputs"
     require(sources(inputs) == json.loads((base/"sources.json").read_bytes()), "changed source bundle")
     run = output/"linked/rebuild"
@@ -88,7 +120,7 @@ def run(base, sdk, output, jobs):
     env = dict(recipe["environment"], PATH=str(run/"bin")+":/usr/bin:/bin", LC_ALL="C",
                TZ="UTC", KR_TRIAL_CC=str(launcher), TMPDIR=str(tmp))
     opts = ["make", "--output-sync=target", "-C", str(tree), "O="+str(out), "-j"+str(jobs),
-            *recipe["make"], "LOCALVERSION="+recipe["suffix"],
+            *recipe["make"], *linker, "LOCALVERSION="+recipe["suffix"],
             "CONFIG_MODULE_SIG_KEY=certs/reproduction.x509.pem"]
     artifacts = {}
 
@@ -112,7 +144,21 @@ def run(base, sdk, output, jobs):
         folder = output/"module-trials"/label/"build"
         shutil.copytree(inputs/"modules"/label, folder)
         flags = group["flags"]+debug+["-fdebug-prefix-map="+str(folder)+"=/external"]
-        make("modules", ["M="+str(folder), "CC=kr-module-cc"], TMPDIR=str(folder), KCFLAGS=" ".join(flags))
+        common = dict(TMPDIR=str(folder), KCFLAGS=" ".join(flags))
+        if group.get("steps"):
+            symbols = output/"module-trials"/label/"symbols"
+            symbols.mkdir()
+            with (folder/"Kbuild").open("a") as kbuild:
+                kbuild.write("\n"+KBUILD_FILTER)
+            for step in module_steps(group["steps"], group["files"]):
+                (folder/"Module.symvers").unlink(missing_ok=True)       # modpost would read the previous step
+                make("modules", ["M="+str(folder), "CC=kr-module-cc",
+                                 "KR_MODULES="+" ".join(f.removesuffix(".ko")+".o" for f in step["files"]),
+                                 "KBUILD_EXTRA_SYMBOLS="+" ".join(str(symbols/(s+".symvers")) for s in step["sees"])],
+                     **common)
+                shutil.copyfile(folder/"Module.symvers", symbols/(step["name"]+".symvers"))
+        else:
+            make("modules", ["M="+str(folder), "CC=kr-module-cc"], **common)
         found = {p.relative_to(folder).as_posix() for p in folder.rglob("*.ko")}
         require(found == set(group["files"]), "module set drift")
         for name in sorted(found):
@@ -125,6 +171,8 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--sdk", type=Path, required=True)
     p.add_argument("--output", type=Path, required=True)
+    p.add_argument("--binutils", type=Path, help="folder with the pinned GNU binary utilities, when the bundle names them")
     p.add_argument("-j", type=int, default=6)
     args = p.parse_args()
-    run(Path(__file__).resolve().parent, args.sdk.resolve(), args.output.resolve(), args.j)
+    run(Path(__file__).resolve().parent, args.sdk.resolve(), args.output.resolve(), args.j,
+        args.binutils and args.binutils.resolve())

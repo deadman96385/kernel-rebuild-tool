@@ -43,6 +43,43 @@ class IndependentSource(unittest.TestCase):
         opts.pop("map_assembler_paths")
         self.assertEqual(runner.debug_flags(opts, run, sdk), (c[:1], c[:1]))
 
+    def test_binary_utilities_are_pinned(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root/"ld.bfd").write_bytes(b"linker")
+            pins = {"LD": {"file": "ld.bfd", "sha256": bundle.sha256(b"linker").hexdigest()}}
+            self.assertEqual(runner.binutils_flags(None, {}), [])
+            self.assertEqual(runner.binutils_flags(root, pins), [f"LD={root/'ld.bfd'}"])
+            for where, wanted in ((root, {}), (None, pins)):
+                with self.assertRaises(ValueError):
+                    runner.binutils_flags(where, wanted)
+            (root/"ld.bfd").write_bytes(b"other")
+            with self.assertRaises(ValueError):
+                runner.binutils_flags(root, pins)
+
+    def test_module_steps_cover_each_module_once(self):
+        first = dict(name="dsp", files=["a.ko"], sees=[])
+        second = dict(name="codecs", files=["b.ko"], sees=["dsp"])
+        files = ["a.ko", "b.ko"]
+        self.assertEqual(runner.module_steps([first, second], files), [first, second])
+        for steps in ([second, first], [first], [first, second, dict(name="x", files=["a.ko"], sees=[])],
+                      [first, dict(second, name="dsp")], [first, dict(second, name="../x")],
+                      [first, dict(second, extra=1)], [first, dict(second, files=["c.ko"])]):
+            with self.assertRaises(ValueError):
+                runner.module_steps(steps, files)
+
+    def test_stock_certificate_is_exact(self):
+        cert = b"\x30\x82\x00\x04body"
+        data = b"pad!"+cert+b"rest"
+        marks = [(4, "T", "__cert_list_start"), (12, "T", "__cert_list_end")]
+        pin = bundle.sha256(cert).hexdigest()
+        self.assertEqual(bundle.stock_certificate(data, marks, pin), cert)
+        for raw, table, wanted in ((data, marks, "0"*64), (data, marks[:1], pin), (data, marks+marks[:1], pin),
+                                   (data, [marks[0], (13, "T", "__cert_list_end")], pin),
+                                   (b"\0"*len(data), marks, pin)):
+            with self.assertRaises(ConfigError):
+                bundle.stock_certificate(raw, table, wanted)
+
     def test_filename_after_unrelated_nonzero_data(self):
         origin = 0x8000
         table = [(0, "D", "__start___bug_table"), (12, "D", "__stop___bug_table")]

@@ -136,7 +136,8 @@ def overlay(dev, tree, spec, stock_pin, *, module=None):
     for rel, entry in record["files"].items():
         name = native.relative(rel)
         path = tree/name
-        require(path.name in ("Makefile", "Kbuild", "Kconfig") or path.suffix in (".c", ".h", ".inc", ".S"),
+        require(path.name in ("Makefile", "Kbuild", "Kconfig") or path.suffix in (".c", ".h", ".inc", ".S")
+                or name == "net/wireless/db.txt",         # source of the built-in regulatory rules
                 "expected a source or build file")
         if entry["before"] is None:
             require(not path.exists(), "overlay would replace an unexpected source")
@@ -168,6 +169,16 @@ def overlay(dev, tree, spec, stock_pin, *, module=None):
                     and path.suffix == ".bin" and not path.exists(), "unexpected peripheral path")
             build.put(path, peripheral(data, symbols, entry))
     return record
+
+
+def stock_certificate(data, symbols, pin):
+    """The public signing certificate that the stock image trusts. It cannot sign anything."""
+    points = [[o for o, _, name in symbols if name == key] for key in ("__cert_list_start", "__cert_list_end")]
+    require(all(len(p) == 1 for p in points), "ambiguous built-in certificate")
+    blob = data[points[0][0]:points[1][0]]
+    require(blob[:2] == b"\x30\x82" and len(blob) == 4+int.from_bytes(blob[2:4], "big"), "expected one DER certificate")
+    require(sha256(blob).hexdigest() == pin, "stock certificate changed")
+    return blob
 
 
 def export(dev, name):
@@ -211,13 +222,20 @@ def export(dev, name):
     usr = tree/"usr/Makefile"
     usr.write_bytes(initramfs_clock(usr.read_bytes(), spec["initramfs_epoch"]))
     # Only the public certificate of the previous local build is an input. No private key or signing.
-    cert = out/"certs/signing_key.x509"
-    checked_file(cert, spec["public_certificate"])
-    build.put(tree/"certs/reproduction.x509.pem", ssl.DER_cert_to_PEM_cert(cert.read_bytes()))
+    if spec.get("stock_certificate"):
+        from . import builtins
+        data = stock.kernel_bytes(dev.stock_kernel)
+        cert = stock_certificate(data, builtins.symbol_table(data)[1], spec["public_certificate"])
+    else:
+        cert = out/"certs/signing_key.x509"
+        checked_file(cert, spec["public_certificate"])
+        cert = cert.read_bytes()
+    build.put(tree/"certs/reproduction.x509.pem", ssl.DER_cert_to_PEM_cert(cert))
     copy(root/"bin/kr-trial-cc", inputs, "bin/kr-trial-cc", manifest["wrapper_sha256"])
     (inputs/"bin/kr-trial-cc").chmod(0o755)
     module_files, modules = {}, {}
     layers = spec.get("module_overlays", {})
+    require(spec.get("module_steps", {}).keys() <= spec["modules"].keys(), "unselected module steps")
     require(layers.keys() <= spec["modules"].keys(), "unselected module overlay")
     for label, pin in spec["modules"].items():
         path = dev.reports/"corpus"/identifier(spec["primary"])/("probe-"+identifier(label)+".json")
@@ -242,13 +260,18 @@ def export(dev, name):
             checked_file(dev.stock/native.relative(image), result["stock_sha256"])
             module_files[image] = label+"/"+identifier(result["stem"])+".ko"
         modules[label] = dict(flags=info["flags"], files=sorted(info["artifacts"]), revision=info["revision"])
+        steps = spec.get("module_steps", {}).get(label)
+        if steps:
+            modules[label]["steps"] = independent_build.module_steps(steps, modules[label]["files"])
         if info.get("unit_donor"):
             modules[label]["unit_donor"] = info["unit_donor"]
     require(set(module_files) == {r["file"] for r in stock.read(dev.reports/"modules.tsv")}
             and len(set(module_files.values())) == len(module_files), "incomplete module selection")
     cfg = dev.raw["linked_trial"]
+    build_env = {**manifest["build_env"], **spec.get("build_env", {})}
+    require(build_env.keys() == manifest["build_env"].keys(), "unexpected build environment")
     recipe = dict(sdk={k: sdk[k] for k in ("launcher_sha256", "manifest_sha256", "sandbox_sha256")},
-                  environment=manifest["build_env"], make=["ARCH="+dev.arch, *cfg["make"], "CC=kr-trial-cc"],
+                  environment=build_env, binutils=spec.get("binutils", {}), make=["ARCH="+dev.arch, *cfg["make"], "CC=kr-trial-cc"],
                   suffix=spec["suffix"], public_certificate=spec["public_certificate"],
                   config=changes.get("config_sha256", manifest["artifacts"][".config"]),
                   peripheral=changes.get("peripheral", {}), release=(out/"include/config/kernel.release").read_text().strip(),

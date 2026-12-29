@@ -44,6 +44,36 @@ For a compiler using GNU as, set `stable_debug_paths` and `map_assembler_paths` 
 
 Audit the actual module import graph with `python3 -m krlib.bundle_dependencies "$device" "$name" first --output "$folder"` and repeat with `--check`. The report separates auxiliary providers, unversioned imports, changed checksums, missing providers and declared dependency sets. It does not promote mismatched modules.
 
+### Match the final link
+
+Function comparisons hide the linker. Once most functions agree, repeat the build with stock's own binary utilities and compare the whole image:
+
+```bash
+python3 "$base/rebuild.py" --sdk "$sdk" --binutils "$folder" --output "$output" -j6
+python3 -m krlib.image_diff "$stock_image" "$output/linked/rebuild/out/kernel/arch/arm/boot/Image"
+```
+
+`image_diff` names every differing place by stock symbol. It exits with 0 only when nothing outside the GNU build ID differs. Optional bundle settings:
+
+| Setting | Use |
+|---|---|
+| `[source_bundle.NAME.binutils]` | Make variables such as `LD`, each with a `file` below the folder given to `--binutils` and its `sha256`. Android 4.9 kernels used GNU ld.bfd 2.27 from `arm-linux-androideabi-4.9`. The plain `ld` in that package is gold |
+| `build_env` | Replaces `KBUILD_BUILD_USER` and similar values with those in the stock banner |
+| `stock_certificate = true` | Embeds the public certificate found in the stock image, with its hash in `public_certificate`. The result trusts modules signed by the vendor. You cannot sign modules for it |
+| `[[source_bundle.NAME.module_steps.LABEL]]` | Builds the modules of one package in ordered parts, each with a `name`, its `files` and the earlier parts it `sees`. Use it when stock modules lack version records or `depends` entries for imports from sibling modules: the vendor built those folders separately |
+
+The section order of a stock module identifies the linker. Compile one module with each candidate and compare.
+
+These differences remain visible only in a whole image: string order (the compiler emits strings in the order functions are emitted, so move the definition or the `module_init` line), line numbers in the bug table (`#line`), missing entries in tables, and built-in data such as `net/wireless/db.txt`.
+
+Compare modules the same way. This removes our debug data and stock's appended signature first:
+
+```bash
+python3 -m krlib.module_diff "$device" "$name" first --strip "$folder/bin/arm-linux-androideabi-strip"
+```
+
+The build ID is a hash of the unstripped kernel including debug data. It differs unless every path and debug record equals the vendor's. Report it as different. Do not copy the stock value.
+
 Compare complete files first. The audit records SHA-256, lengths and the first differing byte, checks compressed and raw images, the actual embedded configuration and initramfs, and compares every module. A semantic ELF match can still have a different container. Compare the names, addresses, classes and versions of exports in each image against its actual tables. Raw stock equality also requires matching packaging and signatures.
 
 ## Compare one build with previous trials
