@@ -96,6 +96,9 @@ def run(dev, name, check=False):
     elif spec["method"] == "mov-halves" and len(controls) == 2:
         from . import scout_mov_halves
         matches = scout_mov_halves.replay(dev, spec, inputs, attachments)
+    elif spec["method"] == "overlay-locals" and len(controls) == 1:
+        from . import overlay_locals
+        matches = overlay_locals.replay(dev, spec, inputs, attachments)
     elif spec["method"] == "standalone-pair" and len(controls) == 1:
         from . import bundle_evidence
         matches = bundle_evidence.replay(dev, spec, inputs, rows)
