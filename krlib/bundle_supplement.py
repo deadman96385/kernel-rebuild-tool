@@ -11,7 +11,7 @@ import re
 from types import SimpleNamespace
 
 from . import (build, bundle_audit, corpus_branches, corpus_data, corpus_delta, corpus_extents, corpus_modules,
-               corpus_profile as cp, elfmod, local_branches, native, scout_callback_users, scout_mov_halves,
+               corpus_profile as cp, elfmod, image_align, local_branches, native, scout_callback_users, scout_mov_halves,
                scout_named_constants, scout_owners, scout_scalars, scout_sections, scout_syscalls, stock,
                trace_descriptors)
 from .config import ConfigError, Device
@@ -145,6 +145,26 @@ def modules(dev, cfg, root, paths):
     return [row for group in rows.values() for row in group]
 
 
+def whole_image(blob, data, images, rows):
+    """Compare every open location by aligned symbols. Boot tables are data, so they are counted apart."""
+    bounds = []
+    for im in images:
+        sites = [im.addresses.get(n, ()) for n in ("__start_rodata", "__end_rodata")]
+        cp.require(all(len(s) == 1 for s in sites), "missing read-only data bounds")
+        bounds.append(tuple(next(iter(s)) for s in sites))
+    index = {int(r["offset"]): r for r in rows if r["status"] in ("open", "ambiguous") and int(r["size"])}
+    results, _ = image_align.compare(blob, data, bounds, {o: r["section"] == "likely-init-data" for o, r in index.items()})
+    functions, tables, verdicts = [], [], Counter()
+    for offset, (verdict, checked) in results.items():
+        row = index[offset]
+        table = row["section"] == "likely-init-data"
+        verdicts[("table " if table else "")+verdict] += 1
+        if verdict == "agree":
+            (tables if table else functions).append(dict(symbol=row["symbol"], source=row["source"], offset=offset,
+                                                         size=int(row["size"]), checked=checked))
+    return functions, tables, verdicts
+
+
 def kernel(dev, cfg, root, paths, report, dest, workers):
     """Supplemental matches in the kernel image, per method, with outcomes and rejected files."""
     tree, out = root/"linked/rebuild/tree", root/"linked/rebuild/out/kernel"
@@ -152,9 +172,15 @@ def kernel(dev, cfg, root, paths, report, dest, workers):
     units = load(dest, "objects.tsv", report["reports"])
     blob, data = stock.kernel_bytes(dev.stock_kernel), paths[bundle_audit.PAYLOAD].read_bytes()
     direct = {tuple(r[k] for k in corpus_delta.IDENTITY[:4]): r for r in rows}
+    images = cp.Image(blob), cp.Image(data)
+    aligned, tables, verdicts = whole_image(blob, data, images, rows)
+    settled = {m["offset"] for m in aligned+tables}
+    everything, rows = rows, [r for r in rows if int(r["offset"]) not in settled]
+    groups = defaultdict(list, {"aligned-image": aligned})
+    outcomes = {"aligned-image": verdicts}
     results, verdicts, _, _ = scout_syscalls.compare(blob, tree, out, data, scout_syscalls.pending(direct, rows), units, True)
-    groups = defaultdict(list, {"syscall-pairs": list(results.values())})
-    outcomes = {"syscall-pairs": Counter(verdicts.values())}
+    groups["syscall-pairs"] = list(results.values())
+    outcomes["syscall-pairs"] = Counter(verdicts.values())
     objects = defaultdict(list)
     for unit in units:
         objects[unit["source"]].append(unit)
@@ -164,7 +190,6 @@ def kernel(dev, cfg, root, paths, report, dest, workers):
         counts, matches, _ = trace_descriptors.compare_build(blob, data, tree, out, grouped, objects, mixed, True)
         groups[method], outcomes[method] = matches, counts
 
-    images = cp.Image(blob), cp.Image(data)
     layout = corpus_extents.symbols(out/"vmlinux")
     regions = corpus_data.regions(*images, corpus_data.projections(out/"vmlinux", images[1]))
     if window := corpus_extents.bss_window(images, layout):
@@ -200,7 +225,7 @@ def kernel(dev, cfg, root, paths, report, dest, workers):
         STATE.__dict__.clear()
         if made:
             scratch.rmdir()
-    return rows, groups, outcomes, problems
+    return everything, groups, outcomes, problems, tables
 
 
 def run(dev, name, trial, checkpoint, check=False, *, workers=4):
@@ -215,20 +240,28 @@ def run(dev, name, trial, checkpoint, check=False, *, workers=4):
     cp.require(report["bundle"] == name and report["trial"] == trial and report["artifacts"] == pins,
                "the profile belongs to another build. Run bundle_profile again")
     cp.checked_file(dev.stock_kernel, cfg["stock_sha256"])
-    rows, groups, outcomes, problems = kernel(dev, cfg, root, paths, report, dest, workers)
+    rows, groups, outcomes, problems, tables = kernel(dev, cfg, root, paths, report, dest, workers)
     added = merge(rows, groups)
     packaged = modules(dev, cfg, root, paths)
     done = [r for r in packaged if r["status"] in cp.LEVELS]
     verified = report["builtin"]["verified"]
+    data_rows = sum(r["section"] == "likely-init-data" for r in rows)
+    known = {r["offset"] for r in added}
+    remaining = [r for r in rows if r["status"] not in cp.LEVELS and int(r["offset"]) not in known
+                 and r["section"] != "likely-init-data"]+[r for r in packaged if r["status"] not in cp.LEVELS]
     result = dict(bundle=name, trial=trial, checkpoint=checkpoint, profile_sha256=build.digest(dest/"summary.json"),
                   scope="One standalone build. A second build of the same tree must agree before release claims.",
                   added=len(added), direct=verified, verified=verified+len(added), total=report["builtin"]["total"],
                   modules=dict(verified=len(done), total=len(packaged)),
                   overall=dict(verified=verified+len(added)+len(done), total=report["builtin"]["total"]+len(packaged)),
+                  boot_tables=dict(verified=len(tables), total=data_rows),
+                  functions=dict(verified=verified+len(added)+len(done),
+                                 total=report["builtin"]["total"]+len(packaged)-data_rows),
                   methods=Counter(r["method"] for r in added), outcomes=outcomes,
                   problems=[dict(method=m, source=s, reason=r) for m, s, r in sorted(problems)])
     files = {"supplement.tsv": cp.tsv(added, "symbol offset size source method".split()),
-             "module-functions.tsv": cp.tsv(packaged, cp.FIELDS)}
+             "module-functions.tsv": cp.tsv(packaged, cp.FIELDS), "open.tsv": cp.tsv(remaining, cp.FIELDS),
+             "tables.tsv": cp.tsv(tables, "symbol offset size checked source".split())}
     result["tables"] = {k: sha256(v.encode()).hexdigest() for k, v in files.items()}
     cp.save(dest, {**files, "supplement.json": json.dumps(result, sort_keys=True, indent=2)+"\n"}, check)
     return result
@@ -296,6 +329,8 @@ if __name__ == "__main__":
         print(f"{result['verified']:,} of {result['total']:,} proven in both builds, {result['disagree']} differ")
     else:
         result = run(dev, args.bundle, args.trial, args.checkpoint, args.check, workers=args.workers)
-        print(f"{result['overall']['verified']:,} of {result['overall']['total']:,} in one build, "
-              f"{result['added']:,} from", dict(result["methods"]))
+        done, data = result["functions"], result["boot_tables"]
+        print(f"{done['verified']:,} of {done['total']:,} functions and {data['verified']:,} of {data['total']:,} "
+              f"boot table entries in one build. {done['total']-done['verified']:,} functions are open, see open.tsv")
+        print(f"{result['added']:,} from", dict(result["methods"]))
         print(f"{len(result['problems'])} files were rejected by a method, see supplement.json")
