@@ -355,8 +355,22 @@ def replay(dev, run, control, *, profile=None, checkpoint=None, sources=(), mixe
     link = (out/image).read_bytes()
     inputs["linked_image"] = sha256(link).hexdigest()
     require(inputs["linked_image"] == info["artifacts"][image], "linked image changed")
+    counts, matches, rejected = compare_build(stock.kernel_bytes(dev.stock_kernel), link, root/"tree", out, grouped,
+                                              objects, mixed, "external_compiler" in info)
+    additional = {"method": "trace-locals"} if mixed else {}
+    return dict(**additional, scope="Separate evidence only for open, unaliased unresolved/unresolved A32 callers. "
+                      "No profile changes or driver-level credit.",
+                run=run, control=control, checkpoint=checkpoint, inputs=inputs, sources=sorted(set(sources)),
+                candidates=sum(counts.values()), verdicts=dict(counts),
+                descriptors=len({d["symbol"] for m in matches for d in m["descriptors"]}),
+                agreements=len(matches), matches=sorted(matches, key=lambda m: m["offset"]),
+                rejected_callers=sorted(rejected, key=lambda m: m["offset"]))
+
+
+def compare_build(blob, link, tree, out, grouped, objects, mixed, external):
+    """Check selected callers in one built kernel, whether a linked trial or a standalone build."""
     images, pairs = [], []
-    for data in (stock.kernel_bytes(dev.stock_kernel), link):
+    for data in (blob, link):
         table = builtins.symbol_table(data)
         images.append(Index(data, *table))
         if mixed:
@@ -374,7 +388,7 @@ def replay(dev, run, control, *, profile=None, checkpoint=None, sources=(), mixe
         unit = objects[source][0]
         obj = out/native.relative(unit["object"])
         checked_file(obj, unit["object_sha256"])
-        checked_file(root/"tree"/native.relative(source), unit["source_sha256"])
+        checked_file(tree/native.relative(source), unit["source_sha256"])
         checked_file(obj.with_name("."+obj.name+".cmd"), unit["command_sha256"])
         module = Module(obj, named_arm_calls=True)
         if DESC not in module.sections:
@@ -387,8 +401,8 @@ def replay(dev, run, control, *, profile=None, checkpoint=None, sources=(), mixe
         if mixed:
             command = obj.with_name("."+obj.name+".cmd")
             corpus_diagnostics.arguments(command.read_bytes(), unit["command_sha256"],
-                                         root/"tree"/native.relative(source), obj.relative_to(out))
-            ordinary = local_bindings(obj, bodies, group, pairs, regions, symbols, "external_compiler" in info)
+                                         tree/native.relative(source), obj.relative_to(out))
+            ordinary = local_bindings(obj, bodies, group, pairs, regions, symbols, external)
         for row in group:
             opts = bodies[row["symbol"]]
             if len(opts) != 1 or not opts[0]:
@@ -411,14 +425,7 @@ def replay(dev, run, control, *, profile=None, checkpoint=None, sources=(), mixe
             elif verdict != "no-local-descriptor":
                 rejected.append(dict(symbol=row["symbol"], offset=int(row["offset"]),
                                      source=source, verdict=verdict))
-    additional = {"method": "trace-locals"} if mixed else {}
-    return dict(**additional, scope="Separate evidence only for open, unaliased unresolved/unresolved A32 callers. "
-                      "No profile changes or driver-level credit.",
-                run=run, control=control, checkpoint=checkpoint, inputs=inputs, sources=sorted(set(sources)),
-                candidates=sum(counts.values()), verdicts=dict(counts),
-                descriptors=len({d["symbol"] for m in matches for d in m["descriptors"]}),
-                agreements=len(matches), matches=sorted(matches, key=lambda m: m["offset"]),
-                rejected_callers=sorted(rejected, key=lambda m: m["offset"]))
+    return counts, matches, rejected
 
 
 def main():

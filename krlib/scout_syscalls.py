@@ -341,10 +341,23 @@ def select(group, unit, sources, exclude, verdicts):
 
 
 def run(dev, run, control, *, profile=None, checkpoint=None, sources=(), exclude=()):
-    from . import syscall_aliases as sa
     tree, out, data, manifest, selected, units, pins = inventory(dev, run, control, profile, checkpoint)
+    results, verdicts, registration, excluded = compare(
+        stock.kernel_bytes(dev.stock_kernel), tree, out, data, selected, units, "external_compiler" in manifest,
+        sources, exclude)
+    return dict(scope="ARM syscall alias scout only. One address per pair, no census credit.",
+                run=run, control=control, checkpoint=checkpoint, sources=sorted(set(sources)), inputs=pins,
+                excluded_symbols=sorted(set(exclude)), omitted=excluded, omitted_count=len(excluded),
+                registration=registration, candidates=len(selected), verdicts=dict(Counter(verdicts.values())),
+                agreements=len(results), matches=[results[p] for p in sorted(results)],
+                unresolved={n: v for n, v in verdicts.items() if v not in ("direct", "locals", "alias-call")})
+
+
+def compare(blob, tree, out, data, selected, units, external, sources=(), exclude=()):
+    """Check every selected pair in one built kernel, whether a linked trial or a standalone build."""
+    from . import syscall_aliases as sa
     groups = owners(units, tree, out, selected)
-    images = cp.Image(stock.kernel_bytes(dev.stock_kernel)), cp.Image(data)
+    images = cp.Image(blob), cp.Image(data)
     ctx = sa.prepare(tree, out, *images)
     regions = corpus_data.regions(*images, corpus_data.projections(out/"vmlinux", images[1]))
     layout = corpus_extents.symbols(out/"vmlinux")
@@ -357,7 +370,7 @@ def run(dev, run, control, *, profile=None, checkpoint=None, sources=(), exclude
         if not group:
             continue
         for name, verdict, evidence in inspect(unit, group, selected, tree, out, ctx, images, regions, layout,
-                                               "external_compiler" in manifest):
+                                               external):
             verdicts[name] = verdict
             if evidence:
                 pos = evidence["stock"]["offset"]
@@ -365,12 +378,7 @@ def run(dev, run, control, *, profile=None, checkpoint=None, sources=(), exclude
                 results[pos] = evidence
     excluded = {name: units[i]["source"] for i, group in groups.items() for name in group
                 if verdicts[name] in ("outside-source-selection", "excluded-symbol")}
-    return dict(scope="ARM syscall alias scout only. One address per pair, no census credit.",
-                run=run, control=control, checkpoint=checkpoint, sources=sorted(set(sources)), inputs=pins,
-                excluded_symbols=sorted(set(exclude)), omitted=excluded, omitted_count=len(excluded),
-                registration=ctx.proof, candidates=len(selected), verdicts=dict(Counter(verdicts.values())),
-                agreements=len(results), matches=[results[p] for p in sorted(results)],
-                unresolved={n: v for n, v in verdicts.items() if v not in ("direct", "locals", "alias-call")})
+    return results, verdicts, ctx.proof, excluded
 
 
 def main():
