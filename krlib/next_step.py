@@ -153,11 +153,14 @@ def steps(dev, run=None):
     if builds:
         doc = builds[-1]
         b = doc["builtin"]
-        extra = doc.get("supplement", {}).get("added", 0)
-        yield (f"Main build {doc['bundle']}: {b['verified']+extra:,} of {b['total']:,} built-in functions proven in one kernel.",
-               [f"The combined census has {summary['builtin']['verified']:,}. Its extra matches come from different builds "
+        whole = doc.get("supplement", {}).get("overall")
+        count, scope = (whole, "overall") if whole else (b, "builtin")
+        yield (f"Main build {doc['bundle']}: {count['verified']:,} of {count['total']:,} "
+               f"{'functions' if whole else 'built-in functions'} proven in one build.",
+               [f"The combined census has {summary[scope]['verified']:,}. Its extra matches come from different builds "
                 "and are not in one source tree yet.",
-                f"Move them over with `tool bundle_layer`, then `tool bundle_profile` and `tool bundle_supplement`. "
+                f"`tool bundle_supplement {doc['bundle']} {doc['trial']} {doc['checkpoint']}` runs every proof on it, and --port lists "
+                "what to move over with `tool bundle_layer`. "
                 f"Changes: reports/source-bundles/{doc['bundle']}/{doc['trial']}/{doc['checkpoint']}/changes.tsv"])
     elif summary.get("linked_controls"):
         yield ("No single source tree has been measured.",

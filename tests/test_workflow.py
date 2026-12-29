@@ -189,5 +189,31 @@ class Supplement(unittest.TestCase):
             bundle_supplement.merge(rows, {"x": [dict(symbol="b", offset=16, size=4, source="b.c")]})
 
 
+    def test_module_owners_follow_the_kbuild_list(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp)/"Kbuild").write_text("obj-m += a.o\na-y := x/one.o two.o\nab-y := three.o\n")
+            fake = {"one.o": [(".text", "f")], "two.o": [(".text", "f"), (".text", "g")]}
+            with mock.patch.object(bundle_supplement.elfmod, "Module",
+                                   side_effect=lambda p: SimpleNamespace(functions=fake[p.name])):
+                owners = bundle_supplement.module_owners(Path(tmp), "a")
+            self.assertEqual(dict(owners), {(".text", "f"): ["x/one.c", "two.c"], (".text", "g"): ["two.c"]})
+            with self.assertRaises(ConfigError):
+                bundle_supplement.module_owners(Path(tmp), "b")
+
+    def test_a_rejected_method_reports_and_gives_no_credit(self):
+        state = bundle_supplement.STATE
+        state.__dict__.update(units={"a.c": dict(source="a.c")}, unresolved={"a.c": [dict(symbol="f")]}, moved={})
+        self.addCleanup(state.__dict__.clear)
+
+        def inspect(method, unit, rows, s):
+            if method == "mov-halves":
+                raise ConfigError("changed input")
+            return {"f": dict(offset=4, size=8, sha256="x")} if method == "section-units" else {}
+        with mock.patch.object(bundle_supplement, "inspect", inspect):
+            found, problems = bundle_supplement.worker("a.c")
+        self.assertEqual(found, [("section-units", dict(symbol="f", source="a.c", stock=dict(offset=4, size=8)))])
+        self.assertEqual(problems, [("mov-halves", "a.c", "changed input")])
+
+
 if __name__ == "__main__":
     unittest.main()

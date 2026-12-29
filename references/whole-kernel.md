@@ -17,7 +17,16 @@ Choose one source tree and keep it as the main build. Its count is the progress 
 | Main build | Functions proven in one kernel from one source tree |
 | Combined census | Functions proven in any of several kernels. Useful for finding leads. It does not describe a kernel that exists |
 
-Export the tree early with `tool source_bundle`, following [independent-source.md](independent-source.md). Measure it with `tool bundle_profile`, then `tool bundle_supplement`, which adds the syscall and trace proofs. Move finds from other builds into it with `tool bundle_layer` after each batch, not at the end.
+Export the tree early with `tool source_bundle`, following [independent-source.md](independent-source.md). Measure it in this order:
+
+```
+tool bundle_profile BUNDLE first CHECKPOINT        # direct comparison
+tool bundle_supplement BUNDLE first CHECKPOINT     # every proof method on every open function, plus the modules
+tool bundle_supplement BUNDLE first CHECKPOINT --with second     # count only what two clean builds prove
+tool bundle_supplement BUNDLE first CHECKPOINT --port            # what other builds prove that this tree lacks
+```
+
+Do not choose source files by hand for a proof method. `bundle_supplement` tries them all. Move the finds listed by `--port` into the tree with `tool bundle_layer` after each batch, not at the end.
 
 ## 3. Shared causes before single functions
 
