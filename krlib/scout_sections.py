@@ -338,6 +338,16 @@ def signature(report):
     stable = {}
     for name, record in report["matches"].items():
         stable[name] = {k: v for k, v in record.items() if k not in ("linked", "sections")}
+        # Same-unit callbacks must move by exactly the caller's link displacement.
+        # Keep raw addresses in the proof and every stock field in the signature.
+        local = []
+        for key, label, details in record["locals"]:
+            if details and "callback_entry" in details and tuple(key[:2]) == (".text", 0):
+                callback = json.loads(details["callback_entry"])
+                callback["linked_minus_caller_offset"] = callback.pop("linked")-record["linked"]["offset"]
+                details = dict(details, callback_entry=callback)
+            local.append((key, label, details))
+        stable[name]["locals"] = local
         sections = stable[name]["sections"] = {}
         for sec, data in record["sections"].items():
             fields = sections[sec] = {k: v for k, v in data.items() if k != "linked"}
