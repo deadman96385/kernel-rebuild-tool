@@ -14,6 +14,45 @@ from krlib.config import ConfigError
 
 
 class SectionTests(unittest.TestCase):
+    def test_warning_witness_needs_independent_body_and_matching_flag(self):
+        def caller(name, offset, key=0, code=None):
+            span = dict(offset=offset, size=8, sha256=code or name)
+            return dict(symbol=name, references=[(".data.unlikely", 0, key)], input=span,
+                        stock=span, linked=span)
+        first = caller("read", 0)
+        other = caller("write", 8)
+        self.assertEqual([n for n, _ in sc.warning_groups([first, other])], ["read", "write"])
+        self.assertFalse(list(sc.warning_groups([first])))
+        for wrong in (caller("read", 8), caller("write", 4), caller("write", 8, key=1),
+                      caller("write", 8, code="read"), dict(other, linked=first["linked"])):
+            self.assertFalse(list(sc.warning_groups([first, wrong])))
+
+    def test_warning_section_is_zero_and_fully_anchored(self):
+        section = ".data.unlikely"
+        key = section, 0, 0
+        label = "helper.__warned"
+        claims = corpus_owners.Claims()
+        claims.files["a.c"] = 1
+        claims[key] = ("a.c", label, 1)
+        table = [(0, "d", "start"), (1, "d", label), (2, "d", label), (3, "d", "stop"), (4, "d", "end")]
+        images = [sc.cp.Image(bytearray(8), (origin, table)) for origin in (1024, 2048)]
+        layout = corpus_owners.Layout()
+        layout.files["a.c"] = 1
+        layout.owners["a.c", label].append((".data", 2049, 1))
+        for (pos, _, n), (end, _, following) in zip(table, table[1:]):
+            layout[".data", 2048+pos] = (n, 1, 2048+end, following, 1)
+            layout.previous[".data", 2048+end] = 2048+pos
+        region = dict(output=".data", linked_type="d", stock=(1024, 1032), linked=(2048, 2056))
+        def prove(raw, warnings=True):
+            module = SimpleNamespace(sections={section: (raw, {})})
+            return sc.placement("a.c", "read", section, module, {key: (label, 1)}, claims,
+                                images, {section: region}, layout, {}, warnings=warnings)
+        self.assertEqual(prove(bytes(1))["stock"]["offset"], 1)
+        self.assertIsNone(prove(bytes(1), False))
+        self.assertIsNone(prove(bytes([1])))
+        images[1].data[2] = 1
+        self.assertIsNone(prove(bytes(1)))
+
     def test_assembly_name_needs_common_origin(self):
         row = dict(symbol="entry", aliases="", offset="20", size="8", status="open")
         site = ("arch/sample.S", ".text", 12, 8, "STT_FUNC", "hash")

@@ -136,6 +136,9 @@ def run(dev, primary, checkpoint, check=False, *, supplement=None):
             syscalls.extend(syscall_evidence.queue(base, report["callers"], label))
             continue
         for name, span in report["callers"].items():
+            if report["recipe"]["method"] == "local-sites":
+                cp.require(name == str(span["offset"]), "mismatched repeated local address")
+                name = span["symbol"]
             builtin(name, span, label)
 
     _, blob = read(dev.reports/"modules.tsv")

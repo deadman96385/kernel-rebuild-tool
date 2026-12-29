@@ -11,7 +11,7 @@ import re
 from types import SimpleNamespace
 
 from . import (build, bundle_audit, corpus_branches, corpus_data, corpus_delta, corpus_extents, corpus_modules,
-               corpus_profile as cp, elfmod, image_align, local_branches, native, scout_callback_users, scout_mov_halves,
+               corpus_profile as cp, elfmod, image_align, link_relocs, local_branches, native, scout_callback_users, scout_mov_halves,
                scout_named_constants, scout_owners, scout_scalars, scout_sections, scout_syscalls, stock,
                trace_descriptors)
 from .config import ConfigError, Device
@@ -145,7 +145,7 @@ def modules(dev, cfg, root, paths):
     return [row for group in rows.values() for row in group]
 
 
-def whole_image(blob, data, images, rows):
+def whole_image(blob, data, images, rows, relocated=None):
     """Compare every open location by aligned symbols. Boot tables are data, so they are counted apart."""
     bounds = []
     for im in images:
@@ -153,7 +153,8 @@ def whole_image(blob, data, images, rows):
         cp.require(all(len(s) == 1 for s in sites), "missing read-only data bounds")
         bounds.append(tuple(next(iter(s)) for s in sites))
     index = {int(r["offset"]): r for r in rows if r["status"] in ("open", "ambiguous") and int(r["size"])}
-    results, _ = image_align.compare(blob, data, bounds, {o: r["section"] == "likely-init-data" for o, r in index.items()})
+    results, _ = image_align.compare(blob, data, bounds, {o: r["section"] == "likely-init-data" for o, r in index.items()},
+                                     relocated)
     functions, tables, verdicts = [], [], Counter()
     for offset, (verdict, checked) in results.items():
         row = index[offset]
@@ -173,11 +174,16 @@ def kernel(dev, cfg, root, paths, report, dest, workers):
     blob, data = stock.kernel_bytes(dev.stock_kernel), paths[bundle_audit.PAYLOAD].read_bytes()
     direct = {tuple(r[k] for k in corpus_delta.IDENTITY[:4]): r for r in rows}
     images = cp.Image(blob), cp.Image(data)
-    aligned, tables, verdicts = whole_image(blob, data, images, rows)
+    try:
+        relocated = link_relocs.collect(tree, out, data)
+        linked = dict(link_records=len(relocated))
+    except ConfigError as exc:                              # stricter, never looser
+        relocated, linked = None, dict(link_records=0, link_problem=str(exc)[:200])
+    aligned, tables, verdicts = whole_image(blob, data, images, rows, relocated)
     settled = {m["offset"] for m in aligned+tables}
     everything, rows = rows, [r for r in rows if int(r["offset"]) not in settled]
     groups = defaultdict(list, {"aligned-image": aligned})
-    outcomes = {"aligned-image": verdicts}
+    outcomes = {"aligned-image": {**verdicts, **linked}}
     results, verdicts, _, _ = scout_syscalls.compare(blob, tree, out, data, scout_syscalls.pending(direct, rows), units, True)
     groups["syscall-pairs"] = list(results.values())
     outcomes["syscall-pairs"] = Counter(verdicts.values())

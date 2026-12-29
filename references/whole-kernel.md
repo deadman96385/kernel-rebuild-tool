@@ -56,6 +56,31 @@ After a comparison rule changes, compare the old builds again before making new 
 
 `next` lists files with one to three open functions. Finish those in batches by file. Then work on drivers without source.
 
+### The last few hundred
+
+`tool open_report DEVICE TREE BUILD` compares one finished kernel with stock in about 20 seconds, without a profile or census. TREE is the source tree of the build and BUILD its kernel output directory. Run it after every incremental build. It lists:
+
+| Output | What to do |
+|---|---|
+| `lines` | Only warning or log line numbers differ. Use the release stock was built from, or add a `#line` marker |
+| `addresses`, `references` | The linked layout differs, not the function. Fix the other causes first. A rest that never closes points at the linker version |
+| `code` | Work on the source with `try_source` |
+| `settings absent` | Stock knows an option that the tree does not have. Its Kconfig entry and the code behind it are missing, even when the option is off |
+| `symbols linkage` | A function or variable is static on one side only |
+| `symbols stock_only`, `built_only` | A missing or extra function |
+
+`tool try_source DEVICE TREE BUILD FILE.c FUNCTION VERSION.c...` compiles complete versions of one file and counts the differing words of one function, in seconds and without a link. Give it the same file from every later release first. Single functions often come from another release than the rest of the file. Then try edits. A count of 0 is a candidate, not proof. A plain number that looks like an address can leave 1 or 2 on a function that is already exact.
+
+Causes that were left at the end on the RM330:
+
+- Clang writes private data in the order of first use. When a table or variable is in another place, compare the order of functions and assignments in the file before changing anything else.
+- The proof checks each constant against the relocations of the repeated final link. A word without a relocation is a number, even when it looks like a kernel address. This closed 37 of 84 open functions without a source change.
+- Compare the list of proven patches with the joined tree. Several finds had been proven in a trial and never moved into it.
+- Replacing a whole file to fix one function moves every other function in it. Combine the versions per function and keep the old numbering with `#line` after the replaced part. Two Wi-Fi files went from 40 open functions to none this way.
+- A later release often adds bounds checks that stock lacks. Matching stock removes them. Keep a list of each one so that the user can decide.
+- After moving an exported function, compare `Module.symvers` with the previous build. `get_x()` and `get_x(void)` compile to the same code and have different export checksums.
+- Code tuned for a substitute compiler can stop matching with the real one. Remove `barrier()`, `WRITE_ONCE()` and joined exits that were added only for order, then compare again.
+
 ## 6. Batches and speed
 
 - Screen cheaply, then stage once per batch with `tool stage_queue` and `tool publish_queue`.

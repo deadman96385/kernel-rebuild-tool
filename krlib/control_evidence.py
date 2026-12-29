@@ -93,6 +93,15 @@ def run(dev, name, check=False):
     elif spec["method"] == "named-constants" and len(controls) == 2:
         from . import scout_named_constants
         matches = scout_named_constants.replay(dev, spec, inputs, attachments)
+    elif spec["method"] == "selected-definitions" and len(controls) == 2:
+        from . import scout_definitions
+        matches = scout_definitions.replay(dev, spec, inputs, attachments)
+    elif spec["method"] == "global-calls" and len(controls) == 2:
+        from . import scout_global_calls
+        matches = scout_global_calls.replay(dev, spec, inputs, attachments)
+    elif spec["method"] == "local-sites" and len(controls) == 2:
+        from . import scout_local_sites
+        matches = scout_local_sites.replay(dev, spec, inputs, attachments)
     elif spec["method"] == "section-units" and len(controls) == 2:
         from . import scout_sections
         matches = scout_sections.replay(dev, spec, inputs, attachments)
@@ -149,7 +158,18 @@ def run(dev, name, check=False):
     for symbol, match in matches.items():
         span = match["stock"]
         row = rows["builtin", "kernel", "kallsyms", str(span["offset"])]
-        if spec["method"] == "unit-relink":
+        if spec["method"] == "local-sites":
+            cp.require(symbol == str(span["offset"]) and row["status"] == "ambiguous"
+                       and row["symbol"] == match["symbol"] and not row["aliases"]
+                       and int(row["size"]) == span["size"] > 0 and len(span["sha256"]) == 64,
+                       "unconfirmed repeated local entry")
+            results[symbol] = dict(source=match["source"], symbol=match["symbol"], offset=span["offset"],
+                                   size=span["size"], sha256=span["sha256"])
+            continue
+        if spec["method"] in ("unit-relink", "global-calls"):
+            if spec["method"] == "global-calls":
+                expected = "ambiguous" if symbol in spec["providers"] else "open"
+                cp.require(row["status"] == expected, "unexpected global caller status")
             cp.require(row["status"] in ("open", "ambiguous") and not row["aliases"]
                        and row["symbol"] == symbol and int(row["size"]) == span["size"] > 0
                        and len(span["sha256"]) == 64, "incorrect relinked caller")
@@ -184,7 +204,10 @@ def merge(dev, primary, image, inputs):
             syscall_evidence.merge(image, result["callers"], label)
             continue
         for symbol, match in result["callers"].items():
-            if spec["method"] == "unit-relink":
+            if spec["method"] in ("unit-relink", "global-calls", "local-sites"):
+                if spec["method"] == "local-sites":
+                    cp.require(symbol == str(match["offset"]), "incorrect local address")
+                    symbol = match["symbol"]
                 row = image.validate(symbol, match)
                 cp.require(row["symbol"] == symbol and not row["aliases"], "ambiguous unit entry")
                 cp.credit(row, "object-verified", match["source"], label)

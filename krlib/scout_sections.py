@@ -104,8 +104,9 @@ def zero_interval(visible, images, layout, region, total):
     return result
 
 
-def placement(source, caller, section, module, entries, claims, images, regions, layout, prior):
-    if section not in PLAIN or section not in module.sections or section not in regions:
+def placement(source, caller, section, module, entries, claims, images, regions, layout, prior, *, warnings=False):
+    warning = warnings and section == ".data.unlikely"
+    if (section not in PLAIN and not warning) or section not in module.sections or section not in regions:
         return
     raw, refs = module.sections[section]
     zero = section == ".bss"
@@ -140,10 +141,13 @@ def placement(source, caller, section, module, entries, claims, images, regions,
     if anonymous and (section != ".rodata" or refs or total < 24 or len(rows) < 2):
         return
     info = dict(section=section, size=total, members=rows, sha256=None if zero else digest(raw))
-    if section == ".data..read_mostly" and not refs and raw == bytes(total):
+    if (section == ".data..read_mostly" or warning) and not refs and raw == bytes(total):
         bracket = zero_interval(visible, images, layout, regions[section], total)
         if bracket:
             info["bracket"] = bracket
+    if warning and ("bracket" not in info or len(visible) != len(rows)
+                    or any(size != 1 or not label.endswith(".__warned") for _, label, size, _ in visible)):
+        return
     peers = None
     for side, image in zip(SIDES, images):
         bounds = corpus_extents.bounds(image, section, regions, side)
@@ -321,12 +325,61 @@ def inspect(unit, rows, tree, out, images, regions, layout, literals, merged):
         yield name, verify(name, body, images, ordinary, entries, proofs)
 
 
+def warning_groups(records):
+    """Require independent callers for the same private warning flag, even with two anchors."""
+    from .scout_scalars import independent
+    groups = {}
+    for item in records:
+        groups.setdefault(tuple(item["references"][0]), []).append(item)
+    for key, group in groups.items():
+        if (not independent(group) or any(r["references"] != [key] for r in group)
+                or any(len({r[side]["sha256"] for r in group}) < 2 for side in SIDES)):
+            continue
+        for record in group:
+            yield record["symbol"], record
+
+
+def warning_callers(unit, rows, tree, out, images, regions, layout, literals):
+    from . import scout_scalars
+    source = unit["source"]
+    path, module, entries, claims, _ = read_unit(unit, tree, out)
+    owner = Path(source).name
+    section = ".data.unlikely"
+    if section not in scout_scalars.storage_sections(path) or claims.files != {owner: 1}:
+        return
+    bodies = module.bodies()
+    records = []
+    for row in rows:
+        name = row["symbol"]
+        caller = scout_scalars.caller(name, row, owner, images, entries, claims, layout, module, bodies)
+        if not caller:
+            continue
+        site, body = caller
+        ordinary = corpus_locals.resolve(path, entries, targets(body), *images, [i.bases for i in images],
+                                         regions, layout, function_literals=literals)
+        missing = targets(body)-ordinary[0].keys()
+        if len(missing) != 1 or next(iter(missing))[0] != section:
+            continue
+        proof = placement(source, name, section, module, entries, claims, images, regions, layout, {}, warnings=True)
+        if not proof:
+            continue
+        result = verify(name, body, images, ordinary, entries, {section: proof})
+        if result:
+            records.append(dict(symbol=name, input=site, **result))
+    yield from warning_groups(records)
+
+
 def run(dev, spec, control):
     pins, units, jobs, context = load_control(dev, spec["primary"], spec["checkpoint"], control, spec["sources"])
     merged = merged_constants(spec.get("merged", []), units, **context)
     results = {}
     for source, rows in sorted(jobs.items()):
-        for name, record in inspect(units[source], rows, merged=merged, **context):
+        if spec.get("warning_flags") is True:
+            cp.require(not merged, "unrelated merged constants in warning proof")
+            candidates = warning_callers(units[source], rows, **context)
+        else:
+            candidates = inspect(units[source], rows, merged=merged, **context)
+        for name, record in candidates:
             if record:
                 cp.require(name not in results, "duplicate section caller")
                 results[name] = dict(source=source, **record)
@@ -349,7 +402,7 @@ def signature(report):
             local.append((key, label, details))
         stable[name]["locals"] = local
         sections = stable[name]["sections"] = {}
-        for sec, data in record["sections"].items():
+        for sec, data in record.get("sections", {}).items():
             fields = sections[sec] = {k: v for k, v in data.items() if k != "linked"}
             if "peers" in fields:
                 fields["peers"] = {k: v for k, v in fields["peers"].items() if k != "text_base"}

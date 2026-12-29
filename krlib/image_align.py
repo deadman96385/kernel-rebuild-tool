@@ -43,7 +43,7 @@ class Side:
 
 def text(value):
     """Byte 1 starts a printk level."""
-    return bool(value) and all(c == 1 or 9 <= c < 127 for c in value)
+    return bool(value) and all(c == 1 or 8 <= c < 127 for c in value)
 
 
 def increasing(pairs):
@@ -96,9 +96,12 @@ def align(left, right):
 
 
 class Alignment:
-    """rodata holds the (start, end) addresses of read-only data in stock and in the build."""
-    def __init__(self, stock, linked, rodata):
-        self.stock, self.linked, self.rodata = stock, linked, rodata
+    """rodata holds the (start, end) addresses of read-only data in stock and in the build.
+
+    relocated holds the image offsets of the build that the linker filled in, when they are known.
+    """
+    def __init__(self, stock, linked, rodata, relocated=None):
+        self.stock, self.linked, self.rodata, self.relocated = stock, linked, rodata, relocated
         self.pairs = align(stock, linked)
 
     def string(self, a, b):
@@ -117,7 +120,7 @@ class Alignment:
             return pools[0] == pools[1] and text(pools[0][4:8]) and text(pools[0][9:13])
         return text(values[0][:-1])
 
-    def same(self, a, b, nested=False):
+    def same(self, a, b, depth=0):
         """Both addresses name the same thing: the same place in the same symbol, or the same string."""
         if not (self.stock.inside(a) and self.linked.inside(b)):
             return False
@@ -128,14 +131,56 @@ class Alignment:
             if not first or not any(low <= x < high for x, (low, high) in zip((a, b), self.rodata)):
                 return True
             # Unnamed constants follow the last named one, so position alone does not identify them.
-            x, y = (side.data[p-side.origin:p-side.origin+64] for side, p in ((self.stock, a), (self.linked, b)))
-            if x == y:
+            # They end before the next name.
+            room = min(64, self.stock.size(i)-first)
+            x, y = (side.data[p-side.origin:p-side.origin+room] for side, p in ((self.stock, a), (self.linked, b)))
+            if x == y and len(x) == room > 0:
                 return True
-            if not nested and not a % 4 and not b % 4 and len(x) == len(y) == 64:
-                pairs = list(zip(struct.unpack("<16I", x), struct.unpack("<16I", y)))
-                if all(p == q or self.same(p, q, True) for p, q in pairs):
+            if depth < 3 and not (a | b | room) % 4 and len(x) == len(y) == room > 0:
+                pairs = [(p, q) for (p,), (q,) in zip(struct.iter_unpack("<I", x), struct.iter_unpack("<I", y))]
+                if all(p == q or self.same(p, q, depth+1) for p, q in pairs):
                     return True
         return self.string(a, b)
+
+    def later_halves(self, words, n):
+        """High halves that can follow the low half at n, along every path inside the function."""
+        register, seen, todo, found = words[n] >> 12 & 15, set(), [n+1], []
+        while todo:
+            at = todo.pop()
+            if at in seen or not 0 <= at < len(words):
+                continue
+            seen.add(at)
+            word = words[at]
+            if word >> 20 & 0xFF in (0x30, 0x34) and word >> 28 != 15 and word >> 12 & 15 == register:
+                if word >> 20 & 0xFF == 0x34:
+                    found.append(at)
+                continue
+            if word >> 24 & 15 == 10 and word >> 28 != 15:
+                todo.append(at+2+signed(word & 0xFFFFFF, 24))
+                if word >> 28 == 14:
+                    continue
+            todo.append(at+1)
+        return found
+
+    def number(self, j, n):
+        """The linker did not touch word n of the build's symbol j, so its value is not an address."""
+        return self.relocated is not None and self.linked.offsets[j]+4*n not in self.relocated
+
+    def data_word(self, j, n, target):
+        """Word n looks like a branch, but lies in a table. The assembler resolves branches inside one file only,
+        and those either reach the start of a function or stay close."""
+        inside = self.linked.inside(target)
+        k = self.linked.floor(target-self.linked.origin) if inside else None
+        far = abs(target-self.linked.origin-self.linked.offsets[j]-4*n) > 1 << 16
+        return self.number(j, n) and far and (k is None or target-self.linked.origin != self.linked.offsets[k])
+
+    def relative(self, starts, n, a, b):
+        """Both words are distances to the start of the same symbol, from the table or from the word itself."""
+        for at in (0, 4*n):
+            targets = [s+at+w & 0xFFFFFFFF for s, w in zip(starts, (a, b))]
+            if self.same(*targets) and targets[0]-self.stock.origin in self.stock.index:
+                return True
+        return False
 
     def words(self, i, j):
         size = self.stock.size(i)
@@ -194,6 +239,8 @@ class Alignment:
                 if all(local):
                     continue                                 # equal words are required below
                 if any(local) or not self.same(*targets):
+                    if a == b and self.data_word(j, n, targets[1]):
+                        continue
                     return "target-diff", 0
                 explained.add(n)
                 checked += 1
@@ -210,6 +257,9 @@ class Alignment:
             elif a >> 20 & 0xFF in (0x30, 0x34) and (a ^ b) & 0xFFF0F000 == 0:
                 register = a >> 12 & 15
                 values = [(w >> 4 & 0xF000) | (w & 0xFFF) for w in pair]
+                if a == b and self.number(j, n):
+                    low.pop(register, None)
+                    continue
                 if a >> 20 & 0xFF == 0x30:
                     low[register] = n, values
                     continue
@@ -228,16 +278,65 @@ class Alignment:
             address = self.stock.inside(a) and self.linked.inside(b)
             if n in explained:
                 continue
-            if a != b or n in literals and address:
+            if a != b and a >> 28 != 15 and a >> 20 & 0xFF == 0x30 and (a ^ b) & 0xFFF0F000 == 0:
+                # The high half sits behind a branch, often shared by several strings.
+                halves = self.later_halves(spans[0], n)
+                full = [[(w[h] >> 4 & 0xF000 | w[h] & 0xFFF) << 16 | (w[n] >> 4 & 0xF000) | w[n] & 0xFFF for w in spans]
+                        for h in halves]
+                if not halves:
+                    return "code-diff", 0
+                if not all(self.same(*pair) for pair in full):
+                    return ("code-diff" if not self.stock.inside(full[0][0]) else "target-diff"), 0
+                checked += 1
+                continue
+            if a != b or n in literals and address and not self.number(j, n):
+                if a != b and not address and self.relative(starts, n, a, b):
+                    checked += 1
+                    continue
                 if not address or not self.same(a, b):
                     return "code-diff", 0
                 checked += 1
         return "agree", checked
 
+    def cause(self, i):
+        """Why an open function differs: linker layout, line numbers only, or code."""
+        j = self.pairs.get(i)
+        problem, spans = self.words(i, j) if j is not None else ("unpaired", None)
+        if problem:
+            return "code"
+        lines, layout = 0, 0
+        for n, (a, b) in enumerate(zip(*spans)):
+            if a == b:
+                continue
+            kinds = [w >> 20 & 0xFF for w in (a, b)]
+            if a >> 28 == b >> 28 == 14 and set(kinds) <= {0x30, 0x3A} and (a ^ b) & 0xF000 == 0:
+                values = [w >> 4 & 0xF000 | w & 0xFFF if k == 0x30 else rotated(w) for w, k in zip((a, b), kinds)]
+                halves = self.later_halves(spans[0], n) if kinds == [0x30, 0x30] else []
+                if any(self.stock.inside((spans[0][h] >> 4 & 0xF000 | spans[0][h] & 0xFFF) << 16) for h in halves):
+                    layout += 1
+                elif all(16 < v < 20000 for v in values) and abs(values[0]-values[1]) < 400:
+                    lines += 1
+                else:
+                    return "code"
+            elif a >> 20 & 0xFF == 0x34 and (a ^ b) & 0xFFF0F000 == 0 or self.stock.inside(a) and self.linked.inside(b):
+                layout += 1
+            elif a >> 24 == b >> 24 and a >> 25 & 7 == 5:
+                layout += 1
+            else:
+                return "code"
+        return "line-numbers" if lines and not layout else "addresses" if layout and not lines else \
+            "lines-and-addresses" if lines else "references"
 
-def compare(blob, data, rodata, wanted):
+
+def rotated(word):
+    """Value of a MOV immediate."""
+    turn = (word >> 8 & 15)*2
+    return ((word & 255) >> turn | (word & 255) << (32-turn)) & 0xFFFFFFFF
+
+
+def compare(blob, data, rodata, wanted, relocated=None):
     """Check stock offsets against one build. wanted maps an offset to True when it holds data."""
-    alignment = Alignment(Side(blob), Side(data), rodata)
+    alignment = Alignment(Side(blob), Side(data), rodata, relocated)
     results = {}
     for offset, is_data in wanted.items():
         i = alignment.stock.index.get(offset)
