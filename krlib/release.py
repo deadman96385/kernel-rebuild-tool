@@ -7,7 +7,7 @@ from pathlib import Path
 import shutil
 import tempfile
 
-from . import assembly, build, native, workspace
+from . import assembly, build, builtins, image, native, stock as firmware, workspace
 from .config import ConfigError, git, norm
 from .elfmod import Module, compare
 from .plan import Plan, inventory
@@ -134,13 +134,25 @@ def inspect(plan, root, cfg):
                 binary=Counter(c["status"] for c in copies))
 
 
-def build_workspace(dev, root, jobs, dtbs_only=False):
+def build_workspace(dev, root, jobs, dtbs_only=False, builtins_only=False):
     cfg = dev.raw.get("native", {})
     if not cfg:
         raise ConfigError("configure [native] first")
     if dtbs_only:
         cfg = native.trees_only(cfg)
+    if builtins_only:
+        target = cfg.get("compare_kernel", "")
+        if cfg.get("backend") != "kbuild" or Path(target).name not in ("Image", "zImage"):
+            raise ConfigError("--builtins requires Kbuild and native.compare_kernel pointing to Image or zImage")
+        cfg = dict(cfg, goals=[Path(target).name], external=[])
     tools(dev, root)
+    if cfg.get("stock_config"):
+        if cfg.get("backend") != "kbuild" or cfg["defconfig"] != "olddefconfig":
+            raise ConfigError("native.stock_config requires Kbuild with defconfig = olddefconfig")
+        config = assembly.check_path(root, "out/kernel/.config")
+        config.parent.mkdir(parents=True, exist_ok=True)
+        with config.open("xb") as stream:
+            stream.write(firmware.config_bytes(dev))
     env = {key: os.environ[key] for key in ("HOME", "USER", "LOGNAME", "TERM", "LANG", "TZ")
            if key in os.environ}
     extra = [str(root/native.relative(p)) for p in cfg.get("path", [])]
@@ -158,13 +170,28 @@ def build_workspace(dev, root, jobs, dtbs_only=False):
     return trees
 
 
+def kernel_result(dev, root, cfg):
+    result = {}
+    if cfg.get("stock_config"):
+        expected = firmware.options(firmware.config_bytes(dev))
+        current = firmware.options((root/"out/kernel/.config").read_bytes())
+        result["config_delta"] = dict(removed=sorted(expected-current), added=sorted(current-expected))
+    if "compare_kernel" in cfg:
+        if not dev.stock_kernel:
+            raise ConfigError("native.compare_kernel requires stock.kernel")
+        path = root/native.relative(cfg["compare_kernel"])
+        if not path.resolve().is_relative_to(root) or not path.is_file():
+            raise ConfigError(f"missing or unsafe built kernel: {path}")
+        result["kernel"] = image.compare(dev.stock_kernel, path)
+    return result
+
+
 def native_trial(dev, args):
     """Exercise original build rules before adopting any single module."""
     donors = [d for d in dev.donors if d.workspace == args.workspace]
     if not donors:
         raise ConfigError(f"unknown workspace {args.workspace}")
-    if args.dtbs_only:
-        report(dev, "dtbs", dict(workspace=args.workspace, build="incomplete"), quiet=True)
+    report(dev, "dtbs" if args.dtbs_only else "native", dict(workspace=args.workspace, build="incomplete"), quiet=True)
     with tempfile.TemporaryDirectory(dir=dev.work, prefix="native-") as tmp:
         root = Path(tmp)
         links = []
@@ -181,7 +208,13 @@ def native_trial(dev, args):
             for item in d.links:
                 links.append((dest/native.relative(item["src"]), item["dest"]))
         assembly.make_links(root, links)
-        trees = build_workspace(dev, root, args.jobs, args.dtbs_only)
+        edits = {}
+        if args.builtins or dev.raw.get("builtins", {}).get("integrate"):
+            base = [d for d in donors if d.role == "base"]
+            if len(base) != 1 or base[0].mount != dev.raw.get("native", {}).get("kernel"):
+                raise ConfigError("select a workspace with one base mounted at native.kernel")
+            edits = builtins.overlay(dev, base[0], root/base[0].mount)
+        trees = build_workspace(dev, root, args.jobs, args.dtbs_only, args.builtins)
         if args.dtbs_only:
             dest = Path(tempfile.mkdtemp(prefix="dtbs-", dir=dev.work))
             for rel in trees:
@@ -192,10 +225,18 @@ def native_trial(dev, args):
             print(dest)
             return
         cfg = dev.raw["native"]
+        result = kernel_result(dev, root, cfg)
+        if edits:
+            result["edits"] = edits
+        if args.builtins:
+            trial = root/native.relative(cfg["compare_kernel"])
+            patterns = dev.raw.get("builtins", {}).get("symbols")
+            result["builtins"] = builtins.inventory(dev, trial, patterns, "native-builtins")
+            print(dict(result["builtins"]["counts"]))
         files = [str(p.relative_to(root)) for folder in cfg.get("outputs", [])
                  for p in (root/native.relative(folder)).rglob("*.ko")]
         report(dev, "native", dict(workspace=args.workspace, build="completed",
-                                    modules=sorted(files), device_trees=trees))
+                                    modules=sorted(files), device_trees=trees, **result))
 
 
 def verify(dev, args):
@@ -217,18 +258,27 @@ def verify(dev, args):
                 raise ConfigError("stock selection changed, run manifest again")
             plan = SimpleNamespace(dev=dev, stock=stock, owners=lock["owners"])
             result["device_trees"] = build_workspace(dev, root, args.jobs)
+            result.update(kernel_result(dev, root, cfg))
+            if "kernel" in result:
+                cfg = dict(cfg, artifacts={cfg["compare_kernel"]: "present", **cfg.get("artifacts", {})})
             if result["device_trees"]:
                 cfg = dict(cfg, artifacts={**result["device_trees"], **cfg.get("artifacts", {})})
             result.update(inspect(plan, root, cfg), build="completed")
             if args.require_match and any(r["status"] != "match" for r in result["comparisons"]):
                 result["issues"].append("binary comparison differs from stock")
+            if args.require_match and result.get("kernel", {}).get("status") == "different":
+                result["issues"].append("kernel comparison differs from stock")
+            if args.require_match and any(result.get("config_delta", {}).values()):
+                result["issues"].append("Kbuild config differs from stock")
         return result
 
 
 def cli(sub):
     trial = sub.add_parser("native")
     trial.add_argument("workspace")
-    trial.add_argument("--dtbs-only", action="store_true",
+    mode = trial.add_mutually_exclusive_group()
+    mode.add_argument("--builtins", action="store_true", help="apply built-in edits, build the ARM kernel and compare text")
+    mode.add_argument("--dtbs-only", action="store_true",
                        help="build and retain Kbuild DT targets only (defaults to dtbs)")
     trial.add_argument("-j", "--jobs", type=int, default=4)
     for name in ("layout", "placement", "dependencies"):

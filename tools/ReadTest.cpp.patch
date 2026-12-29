@@ -1,0 +1,29 @@
+--- a/ScheduleDAGInstrs.cpp
++++ b/ScheduleDAGInstrs.cpp
+@@ -65,0 +66,2 @@
++static cl::opt<bool> KeepReadTest("sched-keep-read-test", cl::init(false),
++    cl::desc("Keep a dependent ARM comparison after its read barrier"));
+@@ -877,0 +880,23 @@
++
++      // A volatile inline read, full DSB and comparison of the loaded
++      // register form a polling sequence. Keep the compare on the far
++      // side of DSB, without weakening any load or store dependency.
++      if (KeepReadTest && MI.isInlineAsm() && MI.mayLoad() && MI.mayStore() &&
++          MI.getNumOperands() && MI.getOperand(0).isSymbol() && SU->NodeNum &&
++          SU->NodeNum + 1 < SUnits.size()) {
++        StringRef Asm = StringRef(MI.getOperand(0).getSymbolName()).trim();
++        MachineInstr *Read = SUnits[SU->NodeNum - 1].getInstr();
++        SUnit &Next = SUnits[SU->NodeNum + 1];
++        MachineInstr *Cmp = Next.getInstr();
++        if ((Asm == "dsb" || Asm == "dsb sy") && Read && Read->isInlineAsm() &&
++            Read->mayLoad() && !Read->mayStore() && Cmp && Cmp->isCompare() &&
++            !Cmp->mayLoadOrStore() && !Cmp->hasUnmodeledSideEffects()) {
++          for (const MachineOperand &Op : Read->operands()) {
++            if (Op.isReg() && Op.isDef() && !Op.isImplicit() && Op.getReg() &&
++                Cmp->readsRegister(Op.getReg())) {
++              Next.addPredBarrier(SU);
++              break;
++            }
++          }
++        }
++      }

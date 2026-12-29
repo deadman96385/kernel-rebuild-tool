@@ -1,0 +1,441 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Kernel recovery · Function explorer</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#15344a;--muted:#526a7c;--line:#cedbe1;--teal:#00796b;--blue:#3169a1;--gold:#b57919}
+body{margin:0;background:#f3f6f7;color:var(--ink);font:15px/1.48 system-ui,sans-serif}
+main,header>div{max-width:1380px;margin:auto;padding:0 4%}
+header{background:#122f43;color:white;padding:26px 0 30px}
+header p{color:#c7dce7;margin:4px 0}
+h1{font-size:clamp(26px,3vw,38px);letter-spacing:-1px;line-height:1.15;margin:11px 0}
+h2{font-size:21px;letter-spacing:-.45px;margin:0}
+p{color:var(--muted);margin:5px 0}
+a{color:#135b89}
+small,.tag{font-size:12px;font-weight:650;letter-spacing:1px;text-transform:uppercase}
+header small{color:#7ce2cc}
+section{background:white;margin:20px 0;padding:23px;border:1px solid #dbe5e9;border-radius:13px}
+grid{display:grid;grid-template-columns:repeat(4,1fr);gap:14px}
+grid div{padding:0 14px;border-left:3px solid var(--line)}
+grid div:nth-child(2){border-color:var(--teal)}grid div:nth-child(3){border-color:var(--gold)}
+strong{display:block;font-size:clamp(26px,3vw,38px);letter-spacing:-1px;font-variant-numeric:tabular-nums}
+.bar{display:flex;overflow:hidden;background:#dfe7eb;border-radius:5px;height:13px;margin:18px 0 9px}
+.bar i{background:var(--teal)}.bar i:nth-child(2){background:var(--blue)}.bar i:nth-child(3){background:#8971a5}
+.key,.tools,.bottom,.heading{display:flex;flex-wrap:wrap;gap:9px 17px;align-items:center}
+.key{font-size:13px;margin-bottom:12px}
+.key span:before{content:"";display:inline-block;width:10px;height:10px;background:var(--teal);margin-right:6px;border-radius:2px}
+.key span:nth-child(2):before{background:var(--blue)}.key span:nth-child(3):before{background:#8971a5}.key span:last-child:before{background:#dfe7eb}
+.heading,.bottom{justify-content:space-between}
+input,button,select{font:inherit;padding:8px 11px;border:1px solid #b6c7d0;border-radius:7px;background:white;color:var(--ink);max-width:100%}
+button{cursor:pointer;font-weight:600}button:hover{background:#eaf3f6}button:disabled{opacity:.4;cursor:default}
+button.active,button.primary{background:var(--ink);color:white;border-color:var(--ink)}
+button.pick{border:0;color:#135b89;padding:3px 4px;text-align:left;font-size:14px;overflow-wrap:anywhere}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid #4e99c6;outline-offset:2px}
+.tools{padding:11px 0;align-items:flex-end;gap:10px}
+label{display:flex;flex-direction:column;font-weight:600;font-size:13px;gap:4px;max-width:100%}
+label>*{font-size:14px;font-weight:400}.grow{flex:1;min-width:min(260px,100%)}
+.table{overflow:auto;border-block:1px solid var(--line);margin-top:10px;max-height:64vh}
+table{width:100%;border-collapse:collapse;font-size:14px}
+td,th{text-align:left;padding:9px 12px;vertical-align:top}
+th{font-weight:650;position:sticky;top:0;background:#edf3f6;color:#3a5468;white-space:nowrap}
+td{border-top:1px solid #e4ecef;overflow-wrap:anywhere}
+td:first-child{min-width:190px}
+td.numeric,th.numeric{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+tr:hover{background:#f4f9fc}
+code{font:13px/1.5 ui-monospace,Consolas,monospace}
+summary{cursor:pointer;color:#145979;font-weight:600}
+dl{display:grid;grid-template-columns:max-content 1fr;gap:6px 16px;margin:7px 0 9px}
+dd{margin:0;overflow-wrap:anywhere}dt{color:var(--muted)}
+.note{font-size:13px}.ok{color:var(--teal);font-weight:650}.open{color:#865912}
+#warnings{overflow-wrap:anywhere}
+#areas{max-height:285px}.bottom{margin-top:13px}
+footer{margin:24px 0 35px;overflow-wrap:anywhere}
+@media(max-width:780px){grid{grid-template-columns:1fr 1fr}section{padding:15px}td,th{padding:8px}.tools label{flex:1 1 160px}}
+</style>
+</head>
+<body>
+<header><div><small>Kernel rebuild &nbsp; / &nbsp; Stock inventory</small>
+<h1>Function recovery</h1><p id="device"></p></div></header>
+<main>
+<noscript>Enable JavaScript for the filters, or open summary.md and functions.tsv alongside this file.</noscript>
+<section>
+<grid>
+<div><small>Stock entries</small><strong id="total"></strong></div>
+<div><small>Verified bodies</small><strong id="verified"></strong></div>
+<div><small>Still open</small><strong id="remaining"></strong></div>
+<div><small>Coverage</small><strong id="pct"></strong></div>
+</grid>
+<div class="bar" id="progress"></div><div class="key" id="key"></div>
+<p id="estimated" hidden></p>
+<div class="table"><table><thead><tr><th>Stock scope</th><th class="numeric">Entries</th><th class="numeric">Verified</th><th class="numeric">Open</th><th class="numeric">Coverage</th></tr></thead><tbody id="groups"></tbody></table></div>
+<p>Each entry represents a named stock location. Aliases share an entry. Open totals include ambiguous names and uncertain boundaries. A matching name or size alone earns no credit.</p>
+<p id="generated" hidden></p>
+<p id="revised" hidden></p>
+<p id="branchMatches" hidden></p>
+<p id="linkedProofs" hidden></p>
+<p class="note">This is static evidence. An agreeing function can still depend on open code. Inlined logic counts through its enclosing function. Unnamed code and hardware behavior remain outside this measurement.</p>
+</section>
+<section>
+<div class="heading"><h2>Where to look next</h2>
+<select aria-label="Rank areas by" id="rank"><option value="leads">Most stock-only leads</option><option value="open">Most open by area</option><option value="files">Most open by source file</option><option value="patterns">Most open by file and comparison</option><option value="verified">Most verified</option><option value="total">Largest areas</option></select></div>
+<p>Stock-only leads are open built-in names missing from the linked donor, excluding likely initialization data. Select an area to inspect all its open entries.</p>
+<div class="tools"><button id="leads" class="primary"></button><button id="relocs"></button><button id="metadata"></button></div>
+<p id="triage"></p>
+<p id="singleNote" class="note" hidden>Each row has one open location and at least one verified body assigned to the same image and source file. Counts combine all available evidence. Even a fully verified group needs a separate whole-file comparison before it can leave the search.</p>
+<p id="covered"></p>
+<p id="pointers" hidden></p>
+<p id="modulePointers" hidden></p>
+<p id="privateNames" hidden></p>
+<div id="controls"></div>
+<p class="note" id="fileNote" hidden></p>
+<p class="note" id="patternNote" hidden>Each row groups one file by its original comparison result. Built-ins show stock / linked in that order. Modules show a single verdict. A shared result suggests where to investigate. It cannot establish a common cause.</p>
+<div class="table" id="areas"><table><thead><tr><th id="groupName">Area</th><th class="numeric">Stock</th><th class="numeric">Verified</th><th class="numeric">Open</th><th class="numeric">Stock-only leads</th><th class="numeric">Coverage</th></tr></thead><tbody id="areaRows"></tbody></table></div>
+</section>
+<section id="modules" hidden>
+<h2>Loadable modules</h2>
+<p id="paired"></p>
+<p class="note">Select a file to see all its functions. The ELF comparison checks the module separately. Signing and hardware behavior remain unverified.</p>
+<div class="table" style="max-height:295px"><table><thead><tr><th>Module</th><th class="numeric">Stock</th><th class="numeric">Verified</th><th class="numeric">Open</th><th>ELF comparison</th><th class="numeric">Version differences</th></tr></thead><tbody id="moduleRows"></tbody></table></div>
+<div id="variants"></div>
+<details><summary>Build diagnostics</summary><div id="warnings"></div></details>
+</section>
+<section id="explore">
+<div class="heading"><h2>Explore functions</h2><button id="reset">Reset filters</button></div>
+<div class="tools">
+<label class="grow">Search by name, alias, file or evidence<input id="query" type="search" placeholder="Search the inventory" autocomplete="off"></label>
+<label>Scope<select id="scope"><option value="">All scopes</option><option value="builtin">Built-in</option><option value="module">Loadable modules</option></select></label>
+<label>Image<select id="image"><option value="">All images</option></select></label>
+<label>Status<select id="status"><option value="remaining">Still open</option><option value="">All statuses</option><option value="verified">All verified</option></select></label>
+<label>Focus<select id="focus"><option value="">All entries</option><option value="leads">Stock-only leads</option><option value="relocs">Unresolved in both</option><option value="metadata">Likely init data</option></select></label>
+<label>Donor<select id="donor"><option value="">Any donor status</option><option value="missing">No donor match</option></select></label>
+<label>Area<select id="area"><option value="">All areas</option></select></label>
+<label>Source file<select id="source" style="width:290px"><option value="">All files</option><option value="!">Unassigned</option></select></label>
+<label>Comparison<select id="comparison"><option value="">All results</option></select></label>
+</div>
+<div class="heading"><p id="count" role="status"></p><select id="order" aria-label="Order results"><option value="natural">Image and location</option><option value="name">Function name</option><option value="large">Largest first</option><option value="small">Smallest known first</option></select></div>
+<div class="table" id="list"><table><thead><tr><th>Function and evidence</th><th>Image</th><th>Area</th><th>Status</th><th>Donor</th><th class="numeric">Bytes</th></tr></thead><tbody id="rows"></tbody></table></div>
+<div class="bottom"><button id="prev">Previous</button><span id="page"></span><button id="next">Next</button></div>
+</section>
+<footer><a href="summary.md">Summary and method</a> &nbsp; · &nbsp; <a href="functions.tsv">Complete inventory</a> &nbsp; · &nbsp; <a href="modules.tsv">Module inventory</a> &nbsp; · &nbsp; <a href="gaps.tsv">Stock-only ranges</a> &nbsp; · &nbsp; <a href="locals.tsv">Local references</a>
+<p class="note">SHA-256 of functions.tsv &nbsp; <code id="digest"></code></p></footer>
+</main>
+<script type="application/json" id="corpus">@@CORPUS@@</script>
+<script>
+"use strict";
+const el=id=>document.getElementById(id);
+const data=JSON.parse(el("corpus").textContent), all=data.rows;
+const col=Object.fromEntries(data.columns.map((x,i)=>[x,i]));
+const fmt=n=>n.toLocaleString("en-US"), pct=(n,d)=>d?(n*100/d).toFixed(2)+"%":"—";
+const categories=["linked-verified","object-verified","isolated-verified"];
+const verified=r=>categories.includes(r[col.status]);
+const missing=r=>["absent","no-candidate"].includes(r[col.donor]);
+const focusFilters={
+ metadata:r=>r[col.section]==="likely-init-data",
+ firstPass:r=>r[col.status]==="open"&&!focusFilters.metadata(r),
+ leads:r=>r[col.scope]==="builtin"&&r[col.status]==="open"&&r[col.donor]==="absent"&&!focusFilters.metadata(r),
+ relocs:r=>!verified(r)&&r[col.object_status]==="unresolved/unresolved"
+};
+const pretty=s=>s.replaceAll("-"," ");
+function node(tag,text,cls=""){
+ const n=document.createElement(tag); n.textContent=text;n.className=cls;return n;
+}
+const areas=new Map(), files=new Map(), sources=new Set(), counts=new Map(), donors=new Set();
+const patterns=new Map(), comparisons=new Set(), images=new Set();
+const bySource=new Map();
+for(const r of all){
+ const key=r[col.area], state=r[col.status];
+ if(!areas.has(key))areas.set(key,{key,total:0,open:0,verified:0,leads:0});
+ const a=areas.get(key);a.total++;a[verified(r)?"verified":"open"]++;
+ if(focusFilters.leads(r))a.leads++;
+ const source=r[col.source];
+ const result=r[col.object_status], image=r[col.image];
+ images.add(image);
+ if(result)comparisons.add(result);
+ if(source){
+  sources.add(source);
+  const pair=JSON.stringify([image,source]);
+  if(!bySource.has(pair))bySource.set(pair,{image,source,total:0,open:0,verified:0,leads:0});
+  const group=bySource.get(pair);
+  group.total++;
+  if(verified(r))group.verified++;
+  else {group.open++;group.pending=r;}
+  for(const [map,comparison] of [[files,""],[patterns,result]]){
+   if(map===patterns&&!comparison)continue;
+   const id=JSON.stringify([image,key,source,comparison]);
+   if(!map.has(id))map.set(id,{image,key,source,comparison,total:0,open:0,verified:0,leads:0});
+   const f=map.get(id);f.total++;f[verified(r)?"verified":"open"]++;
+   if(focusFilters.leads(r))f.leads++;
+  }
+ }
+ counts.set(state,(counts.get(state)||0)+1);donors.add(r[col.donor]);
+}
+el("device").textContent=data.device+"   ·   "+data.run;
+el("digest").textContent=data.digest;
+for(const src of [...sources].sort())el("source").add(new Option(src,src));
+for(const comparison of [...comparisons].sort())el("comparison").add(new Option(comparison,comparison));
+for(const image of [...images].sort())el("image").add(new Option(image,image));
+el("fileNote").textContent="Only locations with an assigned source appear here. "+fmt(all.filter(r=>!verified(r)&&!r[col.source]).length)+" open locations have no assigned file. Use the Unassigned source filter to inspect them.";
+if(data.units){
+ const link=node("a",fmt(data.covered)+" of "+fmt(data.units)+" compiled C files");
+ link.href="covered.tsv";
+ el("covered").append(link," can leave the initial body search. All "+fmt(data.coveredBodies)+
+  " emitted bodies in those files passed both comparisons. Data and initialization need separate checks.");
+}
+const nOK=categories.reduce((v,s)=>v+(counts.get(s)||0),0);
+const splitCaller=r=>r[col.status]==="object-verified"&&r[col.evidence].split("|").some(t=>t.startsWith("branch-sections/"));
+const callerCount=all.filter(splitCaller).length;
+if(callerCount){
+ focusFilters.splitCaller=splitCaller;
+ el("focus").add(new Option("Verified local branch callers","splitCaller"));
+ const pick=node("button",fmt(callerCount)+" local branch callers","pick");
+ pick.onclick=()=>{reset();el("focus").value="splitCaller";el("status").value="verified";filter();el("explore").scrollIntoView();};
+ el("branchMatches").append(pick," matched both images after two builds with separate function sections. These already count toward the verified total. Each callee still needs its own comparison.");
+ el("branchMatches").hidden=false;
+}
+for(const [key,title] of [["kbuild-repeated","repeated local functions"],["kbuild-nested","callers with nested tables"]]){
+ const selected=r=>r[col.status]==="linked-verified"&&r[col.evidence].split("|").some(method=>method.split("/").pop()===key);
+ const count=all.filter(selected).length;
+ if(!count)continue;
+ focusFilters[key]=selected;
+ el("focus").add(new Option(title,key));
+ const pick=node("button",fmt(count)+" "+title,"pick");
+ pick.onclick=()=>{reset();el("focus").value=key;el("status").value="verified";filter();el("explore").scrollIntoView();};
+ el("linkedProofs").append(pick," ");
+ el("linkedProofs").hidden=false;
+}
+const single=[...bySource.values()].filter(g=>g.open===1&&g.verified&&focusFilters.firstPass(g.pending));
+const lastRows=new Set(single.map(g=>g.pending));
+focusFilters.single=r=>lastRows.has(r);
+el("focus").add(new Option("First pass","firstPass"));
+el("focus").add(new Option("One open location per file","single"));
+el("rank").add(new Option("One open location per file","single"));
+const firstPass=all.filter(focusFilters.firstPass);
+function pendingLink(title,focus,source=""){
+ const pick=node("button",title,"pick");
+ pick.onclick=()=>{reset();el("focus").value=focus;el("source").value=source;filter();el("explore").scrollIntoView();};
+ return pick;
+}
+const showSingle=node("button",fmt(single.length)+" files","pick");
+showSingle.onclick=()=>{el("rank").value="single";rank();el("singleNote").scrollIntoView();};
+el("triage").append("Start with ",pendingLink(fmt(firstPass.length)+" open locations","firstPass"),
+ " after setting aside ambiguous names, unknown boundaries and likely initialization data. Of these, ",
+ pendingLink(fmt(firstPass.filter(r=>!r[col.source]).length)+" have no assigned file","firstPass","!"),
+ ". In ",showSingle,", only ",pendingLink("one location per file","single")," remains open.");
+const generated=all.filter(r=>r[col.scope]==="builtin"&&verified(r)&&
+ r[col.evidence].split("|").some(e=>/^recovery\/[^/]+\/kernel$/.test(e)));
+function selectBodies(key,title,items){
+  const members=new Set(items);
+  focusFilters[key]=r=>members.has(r);
+  el("focus").add(new Option(title,key));
+  const button=node("button",fmt(items.length)+" "+title.toLowerCase(),"pick");
+  button.onclick=()=>{reset();el("focus").value=key;el("status").value="verified";filter();el("explore").scrollIntoView();};
+  return button;
+}
+if(generated.length){
+ const stockOnly=generated.filter(r=>r[col.donor]==="absent");
+ const note=el("generated");
+ note.append(selectBodies("generated","Generated driver matches",generated)," compiled against kernel headers");
+ if(stockOnly.length)note.append(", including ",selectBodies("generatedAbsent","Matches absent from the linked donor",stockOnly));
+ note.append(". These bodies already count toward the total. Multiple trials of one function count once.");
+ note.hidden=false;
+}
+const absent=all.filter(r=>r[col.scope]==="builtin"&&verified(r)&&r[col.donor]==="absent");
+const revised=all.filter(r=>r[col.scope]==="builtin"&&verified(r)&&
+ r[col.evidence].split("|").some(e=>e.startsWith("source-revisions/")||e.startsWith("overlays/")));
+if(absent.length||revised.length){
+ const note=el("revised");
+ if(absent.length)note.append(selectBodies("absentVerified","Verified built-ins absent from the primary donor",absent),". ");
+ if(revised.length)note.append(selectBodies("editedVerified","Built-ins verified by source or header changes",revised),". ");
+ note.append("These groups can overlap. They include alternative donor sources and count toward the same total.");
+ note.hidden=false;
+}
+if(col.referenced_by!==undefined){
+ const pointer=r=>r[col.scope]==="builtin"&&Boolean(r[col.referenced_by]);
+ const total=all.filter(pointer).length;
+ if(total){
+  focusFilters.pointers=pointer;
+  el("focus").add(new Option("Local function pointers","pointers"));
+  const pending=all.filter(r=>pointer(r)&&!verified(r)).length;
+  const button=node("button",fmt(pending)+" open callback targets","pick");
+  button.onclick=()=>{reset();el("focus").value="pointers";filter();el("explore").scrollIntoView();};
+  const link=node("a","Pointer evidence");link.href="callbacks.tsv";
+  el("pointers").append(button," among "+fmt(total)+" local functions referenced by verified bodies. ",
+    "A pointer alone does not prove execution. ",link);
+  el("pointers").hidden=false;
+ }
+}
+for(const [key,column,title,description] of [
+ ["modulePointers","module_tables","Module callback targets","functions referenced by verified module tables"],
+ ["privateNames","private_symbol","Repeated module names","locations distinguished by local symbols"]
+]){
+ if(col[column]===undefined)continue;
+ const selected=r=>r[col.scope]==="module"&&Boolean(r[col[column]]);
+ const total=all.filter(selected).length;
+ if(!total)continue;
+ const pending=all.filter(r=>selected(r)&&!verified(r)).length;
+ focusFilters[key]=selected;
+ el("focus").add(new Option(title,key));
+ const button=node("button",fmt(pending)+" open · "+title.toLowerCase(),"pick");
+ button.onclick=()=>{reset();el("focus").value=key;filter();el("explore").scrollIntoView();};
+ const link=node("a",key==="modulePointers"?"Table slots":"Symbol evidence");
+ link.href=key==="modulePointers"?"module-callbacks.tsv":"module-trials.json";
+ el(key).append(button," among "+fmt(total)+" "+description+". ",link);
+ el(key).hidden=false;
+}
+el("total").textContent=fmt(all.length);el("verified").textContent=fmt(nOK);
+el("remaining").textContent=fmt(all.length-nOK);el("pct").textContent=pct(nOK,all.length);
+const initData=all.filter(focusFilters.metadata);
+if(initData.length&&initData.length<all.length&&initData.every(r=>!verified(r)&&r[col.scope]==="builtin")){
+ const eligible=all.length-initData.length;
+ const estimate=el("estimated");
+ estimate.hidden=false;
+ const heading=document.createElement("strong");
+ heading.textContent="Estimated function coverage "+pct(nOK,eligible);
+ estimate.append(heading," · "+fmt(nOK)+" of "+fmt(eligible)+" verified · "+fmt(eligible-nOK)+" remaining. Excludes "+fmt(initData.length)+" likely initialization data entries. The full inventory retains them.");
+}
+for(const state of categories){
+ const n=counts.get(state)||0, bar=node("i","");
+ bar.style.width=(100*n/all.length)+"%";el("progress").append(bar);
+ el("key").append(node("span",pretty(state)+" "+fmt(n)));
+}
+el("key").append(node("span","still open "+fmt(all.length-nOK)));
+for(const [key,title] of [["builtin","Built-in kernel"],["module","Loadable modules"]]){
+ const item=data[key],tr=node("tr",""),cell=node("td",""),link=node("button",title,"pick");
+ link.onclick=()=>{reset();el("scope").value=key;filter();el("explore").scrollIntoView();};
+ cell.append(link);tr.append(cell);
+ for(const n of [item.total,item.verified,item.remaining])tr.append(node("td",fmt(n),"numeric"));
+ tr.append(node("td",pct(item.verified,item.total),"numeric"));el("groups").append(tr);
+}
+for(const [id,values] of [["area",areas.keys()],["status",counts.keys()],["donor",donors]]){
+ for(const v of [...values].sort())if(v)el(id).add(new Option(id==="area"?v:pretty(v),v));
+}
+const size=50;
+let page=0,matches=[],timer;
+for(const row of data.controls){
+ const key="gain/"+row.run;
+ focusFilters[key]=r=>r[col.linked_gain]===row.run;
+ el("focus").add(new Option(row.run+" gains",key));
+ const pick=node("button",fmt(row.added)+" new matches from "+row.run,"pick");
+ pick.onclick=()=>{reset();el("focus").value=key;el("status").value="verified";filter();el("explore").scrollIntoView();};
+ const group=node("p","","note");
+ group.append(pick," · "+fmt(row.verified)+" direct matches · "+fmt(row.added_units)+
+  " additional complete files. "+(row.matching_exports?fmt(row.matching_exports)+" unchanged exports. ":"")+
+  "The original comparison is preserved.");
+ el("controls").append(group);
+}
+if(data.moduleRows.length){
+ el("modules").hidden=false;
+ const paired=data.moduleRows.filter(g=>g.module_status!=="unpaired");
+ const sum=k=>fmt(paired.reduce((n,g)=>n+Number(g[k]),0));
+ el("paired").textContent=fmt(paired.length)+" of "+fmt(data.moduleRows.length)+" modules have paired builds. "+
+  sum("verified")+" of their "+sum("total")+" locations have verified bodies.";
+ for(const g of data.moduleRows){
+  const tr=node("tr",""),cell=node("td",""),pick=node("button",g.image.split("/").pop(),"pick");
+  pick.onclick=()=>{reset();el("scope").value="module";el("status").value="";el("image").value=g.image;filter();el("explore").scrollIntoView();};
+  cell.append(pick);tr.append(cell);
+  for(const key of ["total","verified","remaining"])tr.append(node("td",fmt(Number(g[key])),"numeric"));
+  tr.append(node("td",g.module_status==="abi-diff"?"ABI differs":pretty(g.module_status)),
+            node("td",g.version_differences||"—","numeric"));el("moduleRows").append(tr);
+ }
+ for(const g of data.alternatives){
+  const text=g.image.split("/").pop()+" · "+g.trial+(g.primary?" (primary)":"")+" · "+fmt(g.verified)+
+   " verified · "+fmt(g.added)+" added to the combined count";
+  el("variants").append(node("p",text,"note"));
+ }
+ if(data.alternatives.length)el("variants").append(node("p","Each build is independent. The ELF result and version differences come from the primary build.","note"));
+ for(const value of data.warnings)el("warnings").append(node("p",value,"note open"));
+ if(!data.warnings.length)el("warnings").parentElement.hidden=true;
+}
+const selectors=["scope","image","status","area","donor","order","focus","source","comparison"];
+function reset(){
+ for(const id of selectors)el(id).selectedIndex=0;
+ el("query").value="";
+}
+function rank(){
+ const byPattern=el("rank").value==="patterns",byFile=byPattern||el("rank").value==="files";
+ const bySingle=el("rank").value==="single";
+ const field=bySingle?"verified":byFile?"open":el("rank").value;
+ el("singleNote").hidden=!bySingle;
+ el("groupName").textContent=bySingle?"Remaining function and source":byPattern?"Source file and comparison":byFile?"Source file and area":"Area";
+ el("fileNote").hidden=!byFile;
+ el("patternNote").hidden=!byPattern;
+ el("areaRows").replaceChildren();
+ el("areas").scrollTop=0;
+ const groups=bySingle?single.map(g=>({...g,key:g.pending[col.area],leads:Number(focusFilters.leads(g.pending))})):
+  byFile?[...(byPattern?patterns:files).values()].filter(f=>f.open):[...areas.values()];
+ for(const a of groups.sort((a,b)=>b[field]-a[field]||b.open-a.open||a.key.localeCompare(b.key))){
+  const tr=node("tr",""), first=node("td",""), link=node("button",bySingle?a.pending[col.symbol]:a.source||a.key||"Unassigned","pick");
+  link.onclick=()=>{reset();el("area").value=a.key;el("source").value=a.source||"";
+   el("image").value=a.image||"";el("comparison").value=a.comparison||"";filter();el("explore").scrollIntoView();};
+  first.append(link);tr.append(first);
+  if(bySingle)first.append(node("div",a.image+" · "+a.source+" · "+pretty(a.pending[col.object_status]),"note"));
+  else if(a.source)first.append(node("div",(a.comparison?a.comparison+" · ":"")+a.key,"note"));
+  for(const n of [a.total,a.verified,a.open,a.leads])tr.append(node("td",fmt(n),"numeric"));
+  tr.append(node("td",pct(a.verified,a.total),"numeric"));el("areaRows").append(tr);
+ }
+}
+function filter(){
+ clearTimeout(timer);
+ const terms=el("query").value.toLowerCase().trim().split(/\s+/).filter(Boolean);
+ const state=el("status").value, donor=el("donor").value, area=el("area").value, scope=el("scope").value;
+ const focus=focusFilters[el("focus").value];
+ const source=el("source").value;
+ const comparison=el("comparison").value;
+ const image=el("image").value;
+ matches=all.filter(r=>{
+  if(image&&r[col.image]!==image)return false;
+  if(comparison&&r[col.object_status]!==comparison)return false;
+  if(source&&r[col.source]!== (source==="!"?"":source))return false;
+  if(focus&&!focus(r))return false;
+  if(scope&&r[col.scope]!==scope||area&&r[col.area]!==area)return false;
+  if(state==="remaining"?verified(r):state==="verified"?!verified(r):state&&r[col.status]!==state)return false;
+  if(donor==="missing"?!missing(r):donor&&r[col.donor]!==donor)return false;
+  if(!terms.length)return true;
+  const text=r.join(" ").toLowerCase();return terms.every(t=>text.includes(t));
+ });
+ const by=el("order").value;
+ if(by==="name")matches.sort((a,b)=>a[col.symbol].localeCompare(b[col.symbol]));
+ if(by==="small"||by==="large"){
+  const val=r=>Number(r[col.size])>0?Number(r[col.size])*(by==="small"?1:-1):Infinity;
+  matches.sort((a,b)=>val(a)-val(b));
+ }
+ page=0;show();
+}
+function show(){
+ const start=page*size, end=Math.min(start+size,matches.length);
+ el("count").textContent=fmt(matches.length)+(matches.length===1?" entry matches":" entries match")+" the filters";
+ el("rows").replaceChildren();
+ if(!matches.length){const td=node("td","No matching functions. Try a broader filter.");td.colSpan=6;
+  const tr=node("tr","");tr.append(td);el("rows").append(tr);}
+ for(const r of matches.slice(start,end)){
+  const tr=node("tr",""), td=node("td",""), detail=node("details",""), sum=node("summary","");
+  sum.append(node("code",r[col.symbol]||"Unnamed"));detail.append(sum);
+  const dl=node("dl","");
+  for(const k of ["scope","section","offset","aliases","object_status","linked_gain","source","evidence","referenced_by","private_symbol","module_tables"]){
+   if(r[col[k]]){dl.append(node("dt",k.replaceAll("_"," ")),node("dd",r[col[k]]));}
+  }
+  detail.append(dl);td.append(detail);tr.append(td,node("td",r[col.image]),node("td",r[col.area]),
+   node("td",pretty(r[col.status]),verified(r)?"ok":"open"),node("td",pretty(r[col.donor])),
+   node("td",Number(r[col.size])>0?fmt(Number(r[col.size])):"—","numeric"));
+  el("rows").append(tr);
+ }
+ el("list").scrollTop=0;el("prev").disabled=!page;el("next").disabled=end>=matches.length;
+ el("page").textContent=matches.length?fmt(start+1)+"–"+fmt(end)+" of "+fmt(matches.length):"0 entries";
+}
+for(const id of selectors)el(id).onchange=filter;
+for(const [key,title] of [["leads","stock-only leads"],["relocs","unresolved in both images"],["metadata","likely init data entries"]]){
+ el(key).textContent=fmt(all.filter(focusFilters[key]).length)+" "+title;
+ el(key).onclick=()=>{reset();el("focus").value=key;filter();el("explore").scrollIntoView();};
+}
+el("query").oninput=()=>{clearTimeout(timer);timer=setTimeout(filter,150);};
+el("rank").onchange=rank;
+el("reset").onclick=()=>{reset();filter();};
+el("prev").onclick=()=>{page--;show();};el("next").onclick=()=>{page++;show();};
+rank();filter();
+</script>
+</body>
+</html>

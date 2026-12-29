@@ -1,0 +1,11 @@
+--- a/ScheduleDAGInstrs.cpp
++++ b/ScheduleDAGInstrs.cpp
+@@ -65,0 +66,2 @@
++static cl::opt<bool> LoadResults("sched-load-results", cl::init(false),
++    cl::desc("Use target latency for explicit variadic load results"));
+@@ -243,0 +246,5 @@
++  // A load-multiple defines its register list as explicit operands following
++  // the fixed operand prefix. They have real target-specific result latencies.
++  if (LoadResults && DefMIDesc->isVariadic() && DefMIDesc->mayLoad() &&
++      !MO.isImplicit())
++    ImplicitPseudoDef = false;

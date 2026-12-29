@@ -1,0 +1,110 @@
+--- a/ARMLoadStoreOptimizer.cpp
++++ b/ARMLoadStoreOptimizer.cpp
+@@ -2100,0 +2101,99 @@
++static cl::opt<bool> OrderCallbacks("arm-order-callback-addresses", cl::init(false),
++    cl::desc("Group adjacent callback initializers for increasing STM registers"));
++static cl::opt<bool> GroupStores("arm-group-constant-stores", cl::init(false),
++    cl::desc("Shorten live ranges of interleaved constant initializers"));
++static cl::opt<bool> FrameConstants("arm-order-frame-constants", cl::init(false),
++    cl::desc("Include immediates when ordering stack structure initializers"));
++
++static bool fieldMove(const MachineInstr &MI) {
++  if (MI.getOpcode() != ARM::MOVi32imm && MI.getOpcode() != ARM::MOVi)
++    return false;
++  if (MI.isBundled() || MI.hasUnmodeledSideEffects() || MI.mayLoadOrStore() ||
++      (!MI.getOperand(1).isImm() && !MI.getOperand(1).isGlobal()) ||
++      !TargetRegisterInfo::isVirtualRegister(MI.getOperand(0).getReg()))
++    return false;
++  for (unsigned K = 2; K < MI.getNumOperands(); ++K) {
++    const MachineOperand &Op = MI.getOperand(K);
++    if (!((Op.isImm() && Op.getImm() == ARMCC::AL) ||
++          (Op.isReg() && Op.getReg() == 0)))
++      return false;
++  }
++  return true;
++}
++
++// With adjacent callback fields, producing their addresses in store order
++// can give the allocator increasing registers for an STM. Keep non-address
++// immediates after the addresses. Only reorder independent materializations.
++static bool orderCallbackDefs(MachineBasicBlock &B) {
++  bool Changed = false;
++  for (auto I = B.begin(); I != B.end();) {
++    if (!fieldMove(*I)) { ++I; continue; }
++    SmallVector<MachineInstr *, 8> Order;
++    while (I != B.end() && fieldMove(*I))
++      Order.push_back(&*I++);
++    if (Order.size() < 2 || I == B.end() || !plainWordStore(*I))
++      continue;
++    DenseMap<unsigned,int> Rank;
++    unsigned Base = I->getOperand(1).getReg();
++    for (auto J = I; J != B.end() && plainWordStore(*J) &&
++                     J->getOperand(1).getReg() == Base; ++J)
++      Rank[J->getOperand(0).getReg()] = getMemoryOpOffset(*J);
++    bool Legal = true, Adjacent = false;
++    SmallSet<int, 8> Slots;
++    for (auto *M : Order) {
++      unsigned Reg = M->getOperand(0).getReg();
++      if (!Rank.count(Reg)) { Legal = false; break; }
++      const auto &Op = M->getOperand(1);
++      int Offset = Rank.lookup(Reg);
++      if (Op.isGlobal() && isa<Function>(Op.getGlobal())) {
++        Adjacent |= Slots.count(Offset - 4) || Slots.count(Offset + 4);
++        Slots.insert(Offset);
++      }
++    }
++    if (!Legal || !Adjacent)
++      continue;
++    auto Earlier = [&](MachineInstr *A, MachineInstr *C) {
++      if (A->getOperand(1).isGlobal() != C->getOperand(1).isGlobal())
++        return A->getOperand(1).isGlobal();
++      return Rank.lookup(A->getOperand(0).getReg()) <
++             Rank.lookup(C->getOperand(0).getReg());
++    };
++    if (std::is_sorted(Order.begin(), Order.end(), Earlier))
++      continue;
++    std::stable_sort(Order.begin(), Order.end(), Earlier);
++    for (auto *M : Order)
++      B.splice(I, &B, M->getIterator());
++    Changed = true;
++  }
++  return Changed;
++}
++
++// A, store A, B, store B, store A: finish the independent single-use
++// initializer first, so the constants no longer overlap in a register.
++static bool groupConstantStores(MachineBasicBlock &B) {
++  bool Changed = false;
++  auto &MRI = B.getParent()->getRegInfo();
++  for (auto I = B.begin(); I != B.end(); ++I) {
++    if (!fieldMove(*I) || !I->getOperand(1).isImm()) continue;
++    auto J = std::next(I);
++    if (J == B.end() || !plainWordStore(*J)) continue;
++    auto K = std::next(J);
++    if (K == B.end() || !fieldMove(*K) || !K->getOperand(1).isImm()) continue;
++    auto P = std::next(K);
++    if (P == B.end() || !plainWordStore(*P)) continue;
++    auto Q = std::next(P);
++    if (Q == B.end() || !plainWordStore(*Q)) continue;
++    unsigned A = I->getOperand(0).getReg(), C = K->getOperand(0).getReg();
++    unsigned Base = J->getOperand(1).getReg();
++    if (Base == A || Base == C || A == C || !MRI.hasOneNonDBGUse(C) ||
++        J->getOperand(0).getReg() != A || Q->getOperand(0).getReg() != A ||
++        P->getOperand(0).getReg() != C ||
++        P->getOperand(1).getReg() != Base || Q->getOperand(1).getReg() != Base ||
++        getMemoryOpOffset(*J) == getMemoryOpOffset(*P))
++      continue;
++    B.splice(I, &B, K, Q);
++    Changed = true;
++  }
++  return Changed;
++}
++
+@@ -2120 +2219 @@
+-  if (!Def || Def->isMoveImmediate())
++  if (!Def || (!FrameConstants && Def->isMoveImmediate()))
+@@ -2180,0 +2280,4 @@
++    if (OrderCallbacks && !STI->isThumb())
++      Modified |= orderCallbackDefs(MFI);
++    if (GroupStores && !STI->isThumb())
++      Modified |= groupConstantStores(MFI);

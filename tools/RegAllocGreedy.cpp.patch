@@ -1,0 +1,22 @@
+--- a/RegAllocGreedy.cpp
++++ b/RegAllocGreedy.cpp
+@@ -88,0 +89,5 @@
++static cl::opt<unsigned> LocalFactor("local-factor", cl::init(2),
++    cl::desc("Local assignment length limit in multiples of register class size"));
++static cl::opt<unsigned> LoadBias("global-load-bias", cl::init(0),
++    cl::desc("Global live interval priority bonus for loads, in instructions"));
++
+@@ -710 +715 @@
+-      (Size / SlotIndex::InstrDist) > (2 * RC.getNumRegs());
++      (Size / SlotIndex::InstrDist) > (uint64_t(LocalFactor) * RC.getNumRegs());
+@@ -730,0 +736,10 @@
++      // Keep a load across basic blocks when its live range competes
++      // with a slightly longer value. Do not carry into hint priority.
++      if (LoadBias && !LI->empty() && !LIS->intervalIsInOneMBB(*LI)) {
++        MachineInstr *Def = LIS->getInstructionFromIndex(LI->beginIndex());
++        if (Def && Def->mayLoad() && !Def->mayStore()) {
++          uint64_t Bonus = uint64_t(LoadBias) * SlotIndex::InstrDist;
++          if (uint64_t(Prio) + Bonus < (1u << 30))
++            Prio += unsigned(Bonus);
++        }
++      }

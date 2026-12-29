@@ -1,0 +1,14 @@
+--- a/MachineCSE.cpp
++++ b/MachineCSE.cpp
+@@ -47,0 +48,2 @@
++static cl::opt<bool> SiblingPHI("cse-sibling-phi", cl::init(false),
++    cl::desc("Reuse loop-entry constants on a single-exit sibling path"));
+@@ -488,0 +491,8 @@
++        // If a value is already needed on a sibling edge into a PHI,
++        // reusing it in the other successor avoids rematerialization.
++        // Restrict this to expressions without virtual register inputs
++        // and a single continuation, to limit the live range extension.
++        MachineBasicBlock *Def = CSMI->getParent();
++        if (SiblingPHI && !HasVRegUse && Here->succ_size() == 1 &&
++            From != Def && Def->isSuccessor(Here) && Def->isSuccessor(From))
++          return true;

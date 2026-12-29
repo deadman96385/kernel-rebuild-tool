@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
 
+from . import builtins
 from .build import digest
 from .config import ConfigError, git
 from .native import relative
@@ -163,6 +164,8 @@ def assemble(plan, dry_run=False, commit=False):
         apply_patches(plan, root)
         for p in plan.projects.values():
             repo = root/p.name
+            if p.role == "base" and p.seed and dev.raw.get("builtins", {}).get("integrate"):
+                builtins.overlay(dev, dev.donor(p.seed), repo)
             git(repo, "add", "--force", "--all")
             if not git(repo, "ls-files"):
                 raise ConfigError(f"empty release project {p.name}")

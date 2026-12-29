@@ -1,0 +1,34 @@
+--- a/LatencyPriorityQueue.cpp
++++ b/LatencyPriorityQueue.cpp
+@@ -0,0 +1,3 @@
++#include "llvm/CodeGen/MachineFunction.h"
++#include "llvm/CodeGen/TargetInstrInfo.h"
++#include "llvm/Support/CommandLine.h"
+@@ -23,0 +27,22 @@
++static cl::opt<bool> LateAddr("sched-late-addr", cl::init(false),
++    cl::desc("Schedule single-use address computations close to bulk stores"));
++
++static bool lateAddr(const SUnit *SU) {
++  if (!SU->isInstr()) return false;
++  const MachineInstr *MI = SU->getInstr();
++  const TargetInstrInfo *TII = MI->getParent()->getParent()->getSubtarget().getInstrInfo();
++  if (TII->getName(MI->getOpcode()) != "ADDri") return false;
++  unsigned Consumers = 0;
++  for (const SDep &Edge : SU->Succs) {
++    if (Edge.getKind() != SDep::Data) continue;
++    const SUnit *Use = Edge.getSUnit();
++    if (!Use->isInstr()) return false;
++    const MachineInstr *Store = Use->getInstr();
++    if (TII->getName(Store->getOpcode()) != "STMIA" ||
++        MI->getOperand(0).getReg() != Store->getOperand(0).getReg())
++      return false;
++    ++Consumers;
++  }
++  return Consumers == 1;
++}
++
+@@ -38,0 +64,4 @@
++  if (LateAddr) {
++    bool L = lateAddr(LHS), R = lateAddr(RHS);
++    if (L != R) return L;
++  }

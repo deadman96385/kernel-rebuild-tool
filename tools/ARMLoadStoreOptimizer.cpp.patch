@@ -1,0 +1,79 @@
+--- a/ARMLoadStoreOptimizer.cpp
++++ b/ARMLoadStoreOptimizer.cpp
+@@ -2097,0 +2098,73 @@
++static cl::opt<bool> GroupInit("arm-group-init", cl::init(false),
++    cl::desc("Define adjacent immediate store values in ascending address order"));
++static bool isolatedConstant(MachineInstr &MI, MachineRegisterInfo &MRI) {
++  if (MI.getOpcode()!=ARM::MOVi32imm && MI.getOpcode()!=ARM::MOVi &&
++      MI.getOpcode()!=ARM::MOVi16) return false;
++  if (MI.isBundled() || MI.hasUnmodeledSideEffects() || MI.getNumDefs()!=1 ||
++      MI.getNumOperands()<2 || MI.getOperand(0).getSubReg() ||
++      MI.getOperand(0).isDead() || MI.getOperand(0).isUndef() ||
++      !TargetRegisterInfo::isVirtualRegister(MI.getOperand(0).getReg()) ||
++      !MRI.hasOneNonDBGUse(MI.getOperand(0).getReg()))
++    return false;
++  if (MI.getOpcode()==ARM::MOVi32imm)
++    return MI.getNumOperands()==2 && MI.getOperand(1).isGlobal();
++  return (MI.getNumOperands()==4 || MI.getNumOperands()==5) &&
++    MI.getOperand(1).isImm() && MI.getOperand(2).getImm()==ARMCC::AL &&
++    !MI.getOperand(3).getReg() &&
++    (MI.getNumOperands()==4 || !MI.getOperand(4).getReg());
++}
++static bool initStore(MachineInstr &MI) {
++  return MI.hasOneMemOperand() && plainWordStore(MI) &&
++    !(*MI.memoperands_begin())->isVolatile() &&
++    !MI.getOperand(0).getSubReg() && !MI.getOperand(1).getSubReg() &&
++    !MI.getOperand(0).isUndef() && !MI.getOperand(1).isUndef();
++}
++// A backwards list scheduler can define a run's constants in descending
++// order, starving the STM combiner of ascending source registers. Keep one
++// independent earlier field in a short-lived register after the first
++// constant. Its register is then free for the next word in the store run.
++// Every producer must be a single-use constant with no implicit effects.
++// The only reordered memory operations are disjoint plain word stores.
++static bool groupInit(MachineBasicBlock &B, MachineRegisterInfo &MRI) {
++  bool Changed=false;
++  for(auto I=B.begin(); I!=B.end();) {
++    auto First=I++;
++    if(!isolatedConstant(*First,MRI)) continue;
++    SmallVector<MachineInstr*,8> Constants;
++    Constants.push_back(&*First);
++    while(I!=B.end() && isolatedConstant(*I,MRI)) Constants.push_back(&*I++);
++    if(Constants.size()<3 || I==B.end() || !initStore(*I)) continue;
++    unsigned Base=I->getOperand(1).getReg();
++    bool Own=true;
++    for(auto *Def:Constants) if(Def->getOperand(0).getReg()==Base) Own=false;
++    if(!Own || !TargetRegisterInfo::isVirtualRegister(Base)) continue;
++    int Start=getMemoryOpOffset(*I);
++    auto Head=I;
++    SmallVector<MachineInstr*,8> Order;
++    for(unsigned J=0;J<Constants.size() && I!=B.end();++J) {
++      if(!initStore(*I) || I->getOperand(1).getReg()!=Base ||
++         getMemoryOpOffset(*I)!=Start+4*(int)J) break;
++      if(!TargetRegisterInfo::isVirtualRegister(I->getOperand(0).getReg())) break;
++      MachineInstr *Def=MRI.getVRegDef(I->getOperand(0).getReg());
++      if(std::find(Constants.begin(),Constants.end(),Def)==Constants.end())break;
++      Order.push_back(Def);
++      ++I;
++    }
++    if(Order.size()!=Constants.size() || I==B.end() || !isolatedConstant(*I,MRI))continue;
++    auto Next=I;
++    auto Tail=std::next(I);
++    if(Tail==B.end() || !initStore(*Tail) || Tail->getOperand(1).getReg()!=Base ||
++       Tail->getOperand(0).getReg()!=Next->getOperand(0).getReg() ||
++       getMemoryOpOffset(*Tail)+4>=Start)continue;
++    I=std::next(Tail);
++    for(auto *Def:Order) B.splice(Head,&B,Def->getIterator());
++    Tail->clearKillInfo();
++    auto Place=Order[1]->getIterator();
++    B.splice(Place,&B,Next);
++    B.splice(Place,&B,Tail);
++    Changed=true;
++  }
++  return Changed;
++}
++
++
+@@ -2176,0 +2250,2 @@
++    if (GroupInit && !STI->isThumb())
++      Modified |= groupInit(MFI, *MRI);

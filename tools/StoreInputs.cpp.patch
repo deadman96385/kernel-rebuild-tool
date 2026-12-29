@@ -1,0 +1,9 @@
+--- a/ScheduleDAGInstrs.cpp
++++ b/ScheduleDAGInstrs.cpp
+@@ -67,0 +68,2 @@
++static cl::opt<bool> StoreInputs("sched-store-inputs", cl::init(false),
++    cl::desc("Use target latency for explicit variadic store inputs"));
+@@ -282,0 +285,3 @@
++        ImplicitPseudoUse = false;
++      if (StoreInputs && UseMIDesc && UseMIDesc->isVariadic() &&
++          UseMIDesc->mayStore() && !RegUse->getOperand(UseOp).isImplicit())

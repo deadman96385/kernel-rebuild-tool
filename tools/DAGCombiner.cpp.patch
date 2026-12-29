@@ -1,0 +1,8 @@
+--- a/DAGCombiner.cpp
++++ b/DAGCombiner.cpp
+@@ -77,0 +78 @@
++static cl::opt<bool> KeepPower("keep-power-select", cl::init(false));
+@@ -18611,0 +18613,3 @@
++  if (KeepPower && VT == MVT::i32 && CmpOpVT.isInteger() && !CmpOpVT.isVector() &&
++      ((Fold && !N2C->isOne()) || (Swap && !N3C->isOne())))
++    return SDValue();

@@ -1,0 +1,27 @@
+--- a/GVN.cpp
++++ b/GVN.cpp
+@@ -97,0 +98,2 @@
++static cl::opt<bool> KeepGVNCallPhi("keep-gvn-call-phi", cl::init(false),
++    cl::desc("Keep a repeated call result intact during GVN equality propagation"));
+@@ -1721,0 +1724,21 @@
++    // Avoid turning a shared incoming call result into a constant on
++    // just one edge. Check before adding the constant to the leader table.
++    if (KeepGVNCallPhi && isa<CallInst>(LHS) && isa<ConstantInt>(RHS)) {
++      bool Shared = false;
++      for (User *U : LHS->users()) {
++        PHINode *P = dyn_cast<PHINode>(U);
++        if (!P)
++          continue;
++        unsigned Count = 0;
++        for (Value *V : P->incoming_values())
++          if (V == LHS && ++Count == 2) {
++            Shared = true;
++            break;
++          }
++        if (Shared)
++          break;
++      }
++      if (Shared)
++        continue;
++    }
++

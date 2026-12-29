@@ -1,7 +1,6 @@
 """Read-only facts about the captured firmware."""
 from collections import Counter, defaultdict
 import csv
-import gzip
 from hashlib import sha256
 from pathlib import Path
 import re
@@ -9,6 +8,7 @@ import zlib
 
 from .config import ConfigError, norm
 from .elfmod import Module
+from . import image
 
 
 def write(path, rows, columns):
@@ -27,41 +27,54 @@ def read(path):
 
 
 def kernel_bytes(path):
-    data = path.read_bytes()
-    if data[:2] == b"\x1f\x8b":
-        return gzip.decompress(data)
-    if b"Linux version " not in data:                     # zImage with a gzip payload
-        at = data.find(b"\x1f\x8b\x08")
-        while at >= 0:
-            try:
-                out = zlib.decompressobj(31).decompress(data[at:])
-                if b"Linux version " in out:
-                    return out
-            except zlib.error:
-                pass
-            at = data.find(b"\x1f\x8b\x08", at+1)
-    return data
+    kernel, _ = image.split(path.read_bytes())
+    return image.unpack(kernel)
 
 
 def kernel_facts(path):
     data = kernel_bytes(path)
-    m = re.search(rb"Linux version (\d[^\0\n]{10,600})", data)
+    m = image.BANNER.search(data)
     facts = {"banner": m[1].decode("utf-8", "replace") if m else ""}
     release = facts["banner"].split(" ")[0]
     facts["release"] = release
     # android16-5-gc3f2dd67c468-ab123 names the exact common-kernel commit.
     if g := re.search(r"-g([0-9a-f]{7,40})\b", release):
         facts["source_commit"] = g[1]
-    if c := re.search(r"(clang version [\d.]+|gcc[^)]*\) [\d.]+)", facts["banner"]):
+    if c := re.search(r"(clang version [\d.]+|gcc version [\d.]+|gcc[^)]*\) [\d.]+)", facts["banner"]):
         facts["compiler"] = c[1]
     if c := re.search(r"based on (r\d+\w*)", facts["banner"]):
         facts["android_clang"] = "clang-"+c[1]
-    at = data.find(b"IKCFG_ST")
+    at = data.find(b"IKCFG_ST\x1f\x8b")
     config = b""
     if at >= 0:
-        config = zlib.decompressobj(31).decompress(data[at+8:])
+        try:
+            stream = zlib.decompressobj(31)
+            config = stream.decompress(data[at+8:], 8 << 20)
+        except zlib.error as exc:
+            raise ConfigError(f"invalid embedded kernel config: {exc}") from exc
+        if not stream.eof:
+            raise ConfigError("truncated or oversized embedded kernel config")
         facts["ikconfig_options"] = len(re.findall(rb"^CONFIG_", config, re.M))
+        facts["module_sig_force"] = b"CONFIG_MODULE_SIG_FORCE=y" in config.splitlines()
+        if arch := re.search(rb"^CONFIG_(ARM64|ARM)=y$", config, re.M):
+            facts["arch"] = arch[1].decode().lower()
     return facts, config
+
+
+def config_bytes(dev):
+    if dev.stock_config:
+        data = dev.stock_config.read_bytes()
+    elif dev.stock_kernel:
+        _, data = kernel_facts(dev.stock_kernel)
+    else:
+        data = b""
+    if not re.search(rb"^CONFIG_\w+=", data, re.M):
+        raise ConfigError("no usable stock config, supply stock.config or a kernel with IKCONFIG")
+    return data
+
+
+def options(data):
+    return set(re.findall(r"^(?:CONFIG_\w+=.*|# CONFIG_\w+ is not set)$", data.decode().replace("\r", ""), re.M))
 
 
 def inventory(dev):
@@ -71,7 +84,7 @@ def inventory(dev):
                   if line.strip() and not line.startswith("Module ")}
     rows, parsed, by_hash = [], {}, {}
     paths = sorted(dev.stock.rglob("*.ko"))
-    if not paths:
+    if not paths and not (dev.stock_kernel and dev.raw.get("release", {}).get("kernel_only")):
         raise ConfigError(f"no .ko files below {dev.stock}")
     for path in paths:
         rel = path.relative_to(dev.stock)
@@ -83,7 +96,8 @@ def inventory(dev):
         part = rel.parts[0] if len(rel.parts) > 1 else "."
         target = (not dev.partitions or part in dev.partitions) and norm(name) not in dev.ignore
         parsed[str(rel)] = mod
-        rows.append(dict(file=rel.as_posix(), stem=path.stem, name=name, partition=part, target=int(target),
+        stem = mod.legacy_name if mod.legacy_name and norm(path.stem) != norm(name) else path.stem
+        rows.append(dict(file=rel.as_posix(), stem=stem, name=name, partition=part, target=int(target),
                          loaded=int(norm(name) in loaded), sha256=digest,
                          depends=",".join(mod.field("depends")), srcversion=",".join(mod.field("srcversion")),
                          vermagic=(mod.field("vermagic") or [""])[0],

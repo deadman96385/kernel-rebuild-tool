@@ -1,0 +1,40 @@
+--- a/LatencyPriorityQueue.cpp
++++ b/LatencyPriorityQueue.cpp
+@@ -0,0 +1,2 @@
++#include "llvm/CodeGen/MachineInstr.h"
++#include "llvm/Support/CommandLine.h"
+@@ -23,0 +26,29 @@
++static cl::opt<bool> PreferStoreRelease("sched-store-release", cl::init(false),
++    cl::desc("Prefer an independent zero that releases a register after a store"));
++
++// A store can free its input register for an independent overwrite.
++// Account for that use when comparing ready producers of equal height.
++static unsigned storeRelease(const SUnit *SU, unsigned Blocked) {
++  if (Blocked != 1 || !SU->Preds.empty() || !SU->isInstr() ||
++      !SU->getInstr()->isMoveImmediate() || SU->Succs.size() != 2)
++    return 0;
++  const MachineInstr *MI = SU->getInstr();
++  if (MI->getNumOperands() < 2 || !MI->getOperand(1).isImm() ||
++      MI->getOperand(1).getImm() != 0)
++    return 0;
++  const SUnit *Store = nullptr, *Overwrite = nullptr;
++  for (const SDep &Edge : SU->Succs) {
++    if (Edge.getKind() == SDep::Data)
++      Store = Edge.getSUnit();
++    if (Edge.getKind() == SDep::Output)
++      Overwrite = Edge.getSUnit();
++  }
++  if (!Store || !Overwrite || Store == Overwrite || !Store->isInstr() ||
++      !Store->getInstr()->mayStore())
++    return 0;
++  for (const SDep &Edge : Store->Succs)
++    if (Edge.getKind() == SDep::Anti && Edge.getSUnit() == Overwrite)
++      return 1;
++  return 0;
++}
++
+@@ -45,0 +77,4 @@
++  if (PreferStoreRelease) {
++    LHSBlocked += storeRelease(LHS, LHSBlocked);
++    RHSBlocked += storeRelease(RHS, RHSBlocked);
++  }

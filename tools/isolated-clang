@@ -1,0 +1,28 @@
+#!/bin/bash
+# Run one pinned external compiler without network access or a host home directory.
+set -eu
+sdk=$(dirname "$(readlink -f "$0")")
+cc="$sdk/package/bin/clang-8"
+case "$PWD" in
+    */linked/*/out/kernel) run=${PWD%/out/kernel} ;;
+    */linked/*/tree) run=${PWD%/tree} ;;
+    *) echo "Expected a private Kbuild directory" >&2; exit 2 ;;
+esac
+work=${run%/linked/*}
+out=$run/out/kernel
+mode=--ro-bind
+case "${TMPDIR:-}" in
+    "$run/tmp") mode=--bind ;;
+    "$work/module-trials/"*/build|"$work/tmp/"?*) ;;
+    *) echo "Expected private compiler scratch" >&2; exit 2 ;;
+esac
+test "$(realpath "$TMPDIR")" = "$TMPDIR"
+test "$(realpath "$out")" = "$out"
+test "$(realpath "$run/tree")" = "$run/tree"
+exec "$sdk/isolation/root/usr/bin/bwrap" --unshare-all --die-with-parent --new-session \
+    --clearenv --cap-drop ALL --ro-bind /usr/bin /usr/bin --symlink usr/bin /bin \
+    --ro-bind /usr/lib /usr/lib --symlink usr/lib /lib --ro-bind /lib64 /lib64 \
+    --ro-bind /usr/arm-linux-gnueabihf/bin /usr/arm-linux-gnueabihf/bin \
+    --proc /proc --dev /dev --tmpfs /tmp --ro-bind "$sdk/package" "$sdk/package" \
+    --ro-bind "$run/tree" "$run/tree" "$mode" "$out" "$out" --bind "$TMPDIR" "$TMPDIR" \
+    --setenv PATH /usr/bin --setenv TMPDIR "$TMPDIR" --setenv LC_ALL C --chdir "$PWD" "$cc" "$@"

@@ -7,6 +7,7 @@ import re
 
 from . import build
 from .config import ConfigError, git, norm, tomllib
+from .elfmod import legacy_name
 from .native import relative
 from .workspace import destinations, place
 
@@ -42,11 +43,12 @@ def inventory(dev):
         if dev.partitions and part not in dev.partitions:
             continue
         with path.open("rb") as stream:
-            section = ELFFile(stream).get_section_by_name(".modinfo")
+            elf = ELFFile(stream)
+            section = elf.get_section_by_name(".modinfo")
             if section is None:
                 raise ConfigError(f"missing .modinfo in {rel}")
             info = dict(s.split("=", 1) for s in section.data().decode(errors="replace").split("\0") if "=" in s)
-        name = norm(info.get("name", path.stem))
+            name = norm(info.get("name") or legacy_name(elf) or path.stem)
         record = result.setdefault(name, dict(files=[], depends=set()))
         record["files"].append(str(rel))
         record["depends"].update(norm(x) for x in info.get("depends", "").split(",") if x)

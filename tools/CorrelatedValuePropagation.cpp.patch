@@ -1,0 +1,19 @@
+--- a/CorrelatedValuePropagation.cpp
++++ b/CorrelatedValuePropagation.cpp
+@@ -67,0 +68,2 @@
++static cl::opt<bool> KeepCallPhi("keep-call-phi", cl::init(false),
++    cl::desc("Retain a call result shared by multiple PHI inputs in CVP"));
+@@ -235,0 +238,13 @@
++    // A constant on one edge can force a second materialization where
++    // a call result already reaches the same PHI on another edge.
++    if (KeepCallPhi && isa<CallInst>(Incoming) && isa<ConstantInt>(V)) {
++      bool Reused = false;
++      for (unsigned J = 0; J < e; ++J)
++        if (J != i && P->getIncomingValue(J) == Incoming) {
++          Reused = true;
++          break;
++        }
++      if (Reused)
++        continue;
++    }
++

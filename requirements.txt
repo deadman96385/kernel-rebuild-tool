@@ -1,2 +1,4 @@
 pyelftools>=0.29
+Brotli>=1.0.9
+capstone>=5,<6
 tomli>=2; python_version < "3.11"

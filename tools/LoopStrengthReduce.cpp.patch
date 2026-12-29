@@ -1,0 +1,41 @@
+--- a/LoopStrengthReduce.cpp
++++ b/LoopStrengthReduce.cpp
+@@ -122,0 +123,2 @@
++static cl::opt<bool> KeepTableIndex("lsr-keep-table-index", cl::init(false),
++    cl::desc("Keep unit-stride array indices and their bound comparisons"));
+@@ -1888,0 +1891 @@
++  bool HasTableIndex = false;
+@@ -5347,0 +5351,3 @@
++      // Preserve an existing bound comparison on the counter.
++      if (HasTableIndex && Uses[LUIdx].Kind == LSRUse::ICmpZero)
++        continue;
+@@ -5478,0 +5485,29 @@
++  // Prefer the scaled address formulas already generated for a constant
++  // array indexed with a zero-based counter. This preserves the index used
++  // after the loop to interpolate between neighboring elements.
++  if (KeepTableIndex) {
++    auto Indexed = [&](const Formula &F) {
++      if (F.BaseRegs.size() != 1 || !F.ScaledReg ||
++          F.Scale <= 1 || !isPowerOf2_64(F.Scale))
++        return false;
++      auto *Base = dyn_cast<SCEVUnknown>(F.BaseRegs.front());
++      auto *GV = Base ? dyn_cast<GlobalVariable>(Base->getValue()) : nullptr;
++      auto *AR = dyn_cast<SCEVAddRecExpr>(F.ScaledReg);
++      return GV && GV->isConstant() && AR && AR->getLoop() == L &&
++             AR->getStart()->isZero() && AR->getStepRecurrence(SE)->isOne();
++    };
++    for (size_t U = 0; U < Uses.size(); ++U) {
++      LSRUse &LU = Uses[U];
++      if (LU.Kind != LSRUse::Address || !llvm::any_of(LU.Formulae, Indexed))
++        continue;
++      HasTableIndex = true;
++      for (size_t I = 0; I < LU.Formulae.size();) {
++        if (Indexed(LU.Formulae[I]))
++          ++I;
++        else
++          LU.DeleteFormula(LU.Formulae[I]);
++      }
++      LU.RecomputeRegs(U, RegUses);
++    }
++  }
++

@@ -7,6 +7,7 @@ that), so an unknown section must show up as a difference first.
 from bisect import bisect_left
 from collections import Counter, defaultdict
 from pathlib import Path
+import re
 import struct
 
 from elftools.common.exceptions import ELFError
@@ -53,16 +54,34 @@ def _arm_addend(kind, buf, pos):
     return value
 
 
+def legacy_name(elf):
+    """Before modinfo name=, struct module began with state, list_head, name.
+
+    Require the whole NUL-padded MODULE_NAME_LEN field. Unknown layouts fall
+    back to the packaged name instead of searching arbitrary module strings.
+    """
+    section = elf.get_section_by_name(".gnu.linkonce.this_module")
+    if section is None or elf["e_machine"] not in ("EM_ARM", "EM_AARCH64"):
+        return None
+    word = elf.elfclass // 8
+    offset, length = 3*word, 64-word
+    field = section.data()[offset:offset+length]
+    if len(field) == length and re.fullmatch(rb"[A-Za-z0-9_][A-Za-z0-9_.-]*\0+", field):
+        return field.rstrip(b"\0").decode("ascii")
+
+
 class Module:
-    def __init__(self, path):
+    def __init__(self, path, *, named_arm_calls=False):
+        self.named_arm_calls = named_arm_calls
         self.path = Path(path)
         self.sections, self.functions = {}, defaultdict(list)
         self.imports, self.exports, self.export_info = set(), {}, {}
         self.versions, self.info, self.problems = {}, Counter(), []
+        self.legacy_name = None
         with self.path.open("rb") as f:
-            self._read(ELFFile(f))
+            self._read(ELFFile(f), named_arm_calls)
 
-    def _read(self, elf):
+    def _read(self, elf, named_arm_calls):
         self.machine = elf["e_machine"]
         if self.machine not in ("EM_AARCH64", "EM_ARM") or not elf.little_endian:
             raise ValueError(f"unsupported machine {self.machine}")
@@ -132,6 +151,12 @@ class Module:
             which = named[dest].index(shndx) if len(named[dest]) > 1 else 0
             return dest, which, at
 
+        entries, function_names = Counter(), Counter()
+        if named_arm_calls and not wide:
+            for (section, name), spans in self.functions.items():
+                for start, _ in spans:
+                    entries[section, start] += 1
+                    function_names[name] += 1
         seen = Counter()
         for i, s in enumerate(secs):
             if not s["sh_flags"] & 2 or s.name in SKIP or s.name.startswith(SKIP_PREFIX):
@@ -160,12 +185,25 @@ class Module:
                         addend = 0
                     # Several relocations may legally share one offset.
                     refs.setdefault((pos, kind), ())
-                    refs[pos, kind] += (target(sym, addend),)
+                    ref = target(sym, addend)
+                    if named_arm_calls and not wide and kind in (28, 29) and addend == -8:
+                        label, section, entry = syms[sym]
+                        if 0 < section < len(secs):
+                            dest = secs[section].name
+                            if (label and len(named[dest]) == 1 and entries[dest, entry] == 1
+                                    and function_names[label] == 1 and (dest, label) in self.functions
+                                    and self.functions[dest, label][0][0] == entry):
+                                ref = "function", label, addend
+                    refs[pos, kind] += (ref,)
             self.sections[key] = (bytes(buf), refs)
 
         if len(named[".modinfo"]) == 1:
             raw = data(named[".modinfo"][0]).decode("utf-8", "replace")
             self.info = Counter(filter(None, raw.split("\0")))
+            if not self.field("name"):
+                self.legacy_name = legacy_name(elf)
+                if self.legacy_name:
+                    self.info["name="+self.legacy_name] += 1
         else:
             self.problems.append("missing or duplicate .modinfo")
         if named["__version_ext_names"] and named["__version_ext_crcs"]:
@@ -182,17 +220,27 @@ class Module:
 
     def bodies(self):
         """(section, function) -> (bytes, relative references), None if ambiguous."""
-        index = {k: (b, r, sorted(r, key=lambda x: x[0])) for k, (b, r) in self.sections.items() if b}
+        index = {}
+        for k, (buf, refs) in self.sections.items():
+            if buf:
+                order = sorted(refs, key=lambda x: x[0])
+                index[k] = buf, refs, order, [p for p, _ in order]
         out = {}
         for (sec, name), spans in self.functions.items():
             if len(spans) != 1 or sec not in index:
                 out[sec, name] = None
                 continue
-            buf, refs, order = index[sec]
+            buf, refs, order, places = index[sec]
             start, size = spans[0]
-            places = [p for p, _ in order]
             part = order[bisect_left(places, start):bisect_left(places, start+size)]
-            out[sec, name] = buf[start:start+size], {(p-start, k): refs[p, k] for p, k in part}
+            relative = {(p-start, k): refs[p, k] for p, k in part}
+            if self.named_arm_calls and self.machine == "EM_ARM" and sec == ".text" and ".text#1" not in index:
+                for key, targets in relative.items():
+                    if key[1] == 2 and len(targets) == 1 and targets[0][:2] == (sec, 0):
+                        offset = targets[0][2]-start
+                        if 0 <= offset < size and offset % 4 == 0:
+                            relative[key] = (("in-function", offset),)
+            out[sec, name] = buf[start:start+size], relative
         return out
 
 

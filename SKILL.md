@@ -1,6 +1,6 @@
 ---
 name: kernel-rebuild
-description: Rebuild a phone or tablet's kernel and vendor modules from source when the vendor source is missing or incomplete, by building donor trees and comparing against the stock binaries. Use for stock-equivalent kernel source, vendor module recovery, donor kernel comparison, GKI/KMI mismatches, or the start of a mainline port.
+description: Rebuild Android kernels, built-in drivers and vendor modules from pinned donor trees and stock firmware. Use for legacy ARM controllers, phones, tablets, stock-equivalent kernel source, donor comparison, GKI/KMI mismatches and mainline ports.
 ---
 
 # Kernel rebuild
@@ -19,9 +19,37 @@ A device folder holds `device.toml`, plus what the tool writes: `reports/`, `STA
 
 ## Phases
 
+For a clean legacy ARM delivery, use the [independent source workflow](references/independent-source.md). Keep per-function evidence, clean rebuilds, exact file equality, ABI compatibility and live hardware evidence separate. Publish a staged census only after checking every earlier queue and preserving each prior verification.
+
+When several recovery passes are running, use the [parallel scouting workflow](references/legacy-arm.md#scout-several-families-in-parallel). Screen archived builds before starting new ones. Rank recurring immediates, check shared headers against multiple consumers, and trace module load order on held-out source files. Deduplicate candidate locations against an immutable checkpoint and keep export conflicts out of the recovery count.
+
+For a whole-kernel progress report after a linked ARM trial, run [profile-corpus RUN](references/legacy-arm.md#profile-the-whole-stock-image) and open `reports/corpus/RUN/index.html`. Review the largest open areas, stock-only ranges and separate module inventory. Select **One open location per file** to isolate remaining bodies. Run `explain-order RUN` for recurring A32 instruction order differences. Treat those as open leads. For [independent linked builds](references/legacy-arm.md#compare-independent-linked-builds), use `preserve-genksyms` for tree-wide filename mappings and check the complete export table before combining results. Replay with `--check`. Keep verified function bodies separate from whole-driver readiness.
+
+For [source-backed external modules](references/legacy-arm.md#rebuild-external-arm-modules-from-source), configure pinned module trials. Use `capture-module-sources TRIAL DIRECTORY STEM` for common legacy Kbuild inputs. The profile builds each trial twice, preserves per-build results and counts overlapping function matches once.
+
+For ARM register save and restore differences, test a whole-build compiler preference on separate known-source controls and replay the holdout. See [compiler calibration](references/legacy-arm.md#calibrate-arm-compiler-choices). A compiler experiment never changes the comparison rules. Keep the actual stock compiler and integration status explicit.
+
+When packaged modules name a compiler release, [benchmark it in isolation](references/legacy-arm.md#evaluate-an-external-arm-compiler) on pinned controls, holdouts and archived C revisions. Keep the original reports, map all altered header consumers and check complete callers for inlined behavior. Separate archive and registration evidence from verified function counts.
+
+For I2C devices, check [inline register recovery](references/legacy-arm.md#recover-i2c-probes-and-inline-register-writes) and `i2c_candidates` in the stock-only inventory. Include interrupt callbacks, inspect the device-tree evidence and replay the probe error paths.
+
+For a partial C donor, use [source-trial](references/legacy-arm.md#compare-partial-c-donors) to rebuild and compare the full stock selection, including unprefixed helpers. Track inline sites through their enclosing bodies. Keep missing source, short functions and unresolved data explicit.
+
+For a recovered platform, I2C or procfs driver with agreeing header trials, use [linked kernel verification](references/legacy-arm.md#verify-built-ins-in-a-linked-kernel). Run `link-trial RUN` on a private checkout, then `verify-linked RUN NAME` for each selected driver and `audit-linked RUN` for imported driver objects, initcall order, shared state and module versions. Replay both reports with `--check`. Pass `--preserve-imports EARLIER_RUN` to `audit-linked` to check imported symbol coverage and retain all earlier matches. Use `explain-linked RUN` to trace local branch distances and store order in audited imports. Run `audit-controls RUN` for the whole configured control objects and replay it with `--check`. Keep unresolved callers, hardware behavior and release readiness separate.
+
+For AI-assisted reconstruction, treat proposed C as a hypothesis. Check field accesses against callback owners and donor headers. Turn common observations into bounded rules, test incorrect variants, and replay previously agreeing functions on the available devices. Check the separate kernel trial and table verdicts when present. Emulated samples never close a strict mismatch. See [iterating on open callbacks](references/legacy-arm.md#iterate-on-open-callbacks).
+
+For dual-supply initializers with a shared success path, try [recover NAME --join-scheduling](references/legacy-arm.md#replay-shared-success-paths-in-supply-initialization). Review the independent donor controls and replay both builds. Keep unresolved OF table sizes open.
+
+For missing ARM built-ins, begin with [automatic source trials](references/legacy-arm.md#automatic-source-trials). Run `recover --missing-from IMAGE` against the linked donor, `recover --discover` for unnamed sysfs families, or `recover NAME` for one device group. Repeat with `--check` and record the compiler digest. Read the generated TSV before writing code. Verify accepted field accesses against donor structures and focus manual reconstruction on open functions. Never treat a set of isolated callback matches as an entire driver.
+
+For a driver with little or no source, define a \`[drivers.NAME]\` group. Run \`driver NAME\` for annotated ARM instructions, callback pointers, strings, direct calls and device tree evidence. Cross-check against the pinned subsystem headers. Reconstruct a small C unit and compile it separately, then run \`driver NAME --object FILE.o --only GLOB\`. Check every unresolved relocation and missing function. Move supported changes into the native source tree through \`builtin-edit\`. Keep evidence, object trials and partial source outside the release. Only a fresh linked build can verify integration.
+
+For a legacy ARM kernel, first read [Recovering built-in drivers](references/legacy-arm.md). Use `import-ota` for a compatible full update. Run `builtins` to inventory linked text even when no .ko files exist. During base recovery, use `builtins --only GLOB --donor NAME`, `builtin-edit` and `native WORKSPACE --builtins` to find source, apply private edits and compare the linked result. Recover one driver family at a time, including its Kconfig, Kbuild, OF bindings, data and callers. Record unresolved names, input revisions and remaining differences. A named text span can include padding or references. Inlined functions need their callers checked. Review the edits before setting `builtins.integrate` for assembly. Keep base and module verification separate.
+
 Do them in order. Each gate exists because skipping it cost hours in the past.
 
-**1. Facts.** Copy `device.example.toml` and set `[stock]`. Run `facts`. The kernel banner names the exact source commit, compiler and embedded config. Ask the user for a running device's `/proc/modules` (`stock.loaded`), because packaged and loaded modules differ. Dig through the supporting firmware for clues, then find the base by commit and search for donors as described in [finding-donors.md](references/finding-donors.md): same SoC first, then same kernel branch, then same board parts. List the base kernel as the last donor, since vendors also ship upstream modules.
+**1. Facts.** Copy `device.example.toml` and set `[stock]`. Run `facts`. Check for an embedded config, compiler and Git suffix. Older banners can omit the commit. Use `/proc/modules` (`stock.loaded`) when available to distinguish loaded modules from packaged ones. Search for donors as described in [finding-donors.md](references/finding-donors.md). Start with the same SoC, kernel branch and board parts. List the base kernel as the last donor, since vendors also ship upstream modules.
 
 **1a. Source layout.** Read [workspaces.md](references/workspaces.md). Group donors by release and record each project, full Git revision, native mount and role. Run `layout` before making placement decisions. Use manifests, Kleaf, Kbuild, stock compiler paths and sibling trees as evidence. A reused module keeps its original subsystem path. Place reconstructed sources beside their subsystem peers. Never invent a device-wide driver directory. Keep product names in genuine board configuration, board DTS and device-specific code.
 

@@ -65,6 +65,10 @@ class Device:
         self.work = Path(os.path.expanduser(self.raw["work"]))
         if not self.work.is_absolute():
             self.work = self.root/self.work
+        if mount := self.raw.get("work_mount"):
+            mount = Path(mount)
+            if not mount.is_mount() or not self.work.resolve().is_relative_to(mount.resolve()):
+                raise ConfigError(f"work must be on the mounted filesystem {mount}, check findmnt")
         if re.search(r"\s", str(self.work)):
             raise ConfigError("work: Kbuild cannot use a path containing spaces")
         stock, base = self.raw["stock"], self.raw["base"]

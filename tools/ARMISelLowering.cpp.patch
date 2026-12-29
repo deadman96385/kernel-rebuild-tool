@@ -1,0 +1,19 @@
+--- a/ARMISelLowering.cpp
++++ b/ARMISelLowering.cpp
+@@ -115,0 +116,2 @@
++static cl::opt<bool> ByteSignBranch("arm-byte-sign-branch", cl::init(false),
++    cl::desc("Use a signed byte comparison for A32 branches on bit 7"));
+@@ -4754,0 +4757,13 @@
++    // On A32 a low-byte sign test is equivalent to testing bit 7. Restrict
++    // this alternative to branches so materialized Boolean values and
++    // conditional moves retain their usual lowering.
++    if (ByteSignBranch && !Subtarget->isThumb() && Subtarget->hasV6Ops() &&
++        (CC == ISD::SETEQ || CC == ISD::SETNE) && isNullConstant(RHS) &&
++        LHS.getOpcode() == ISD::AND && LHS.hasOneUse()) {
++      auto *Mask = dyn_cast<ConstantSDNode>(LHS.getOperand(1));
++      if (Mask && Mask->getZExtValue() == 0x80) {
++        LHS = DAG.getNode(ISD::SIGN_EXTEND_INREG, dl, MVT::i32,
++                          LHS.getOperand(0), DAG.getValueType(MVT::i8));
++        CC = CC == ISD::SETEQ ? ISD::SETGE : ISD::SETLT;
++      }
++    }

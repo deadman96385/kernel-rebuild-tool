@@ -1,7 +1,38 @@
 #!/usr/bin/env python3
 """kr: rebuild a device's vendor kernel modules from donor source, by evidence.
 
+  import-ota extract a legacy ARM kernel, DTs and modules from a full block OTA
   facts     inventory the stock modules and kernel image
+  profile-corpus  count distinct stock functions, map verified work and rank open areas
+  snapshot-corpus    preserve a named summary and stock location inventory
+  compare-corpus     report newly verified and upgraded stock locations
+  explain-filenames  test which linked gains follow from C diagnostic names alone
+  explain-order      rank recurring adjacent ARM instruction order differences
+  recover-policy     reproduce a cpufreq policy byte and its attribute callbacks
+  scan-policy        find stock policy callback pairs for further verification
+  replay-policy      compare bounded ARM policy traces with stock
+  recover-unit       verify a reviewed single-file C reconstruction
+  recover-adc        reconstruct related ADC scaling functions and their registration
+  review-inventory   show a new Kbuild pin only for verified count changes
+  explain-registers  probe recurring callee-save differences in complete C files
+  explain-inline     test filename changes in unverified inline definitions
+  explain-repeated   try previously verified private callbacks in separate rounds
+  probe-module       verify a compiler control outside the published census
+  explain-module-order  group load and store order differences in paired modules
+  explain-module  inspect ARM caller arguments, literals and module source evidence
+  capture-module-sources  recover a source recipe from an existing external module build
+  compare-kernel compare Linux payloads and any appended ARM trees
+  builtins  inventory linked ARM text or compare it with a rebuilt kernel
+  builtin-edit copy a pinned source file to the private built-in driver tree
+  driver    collect stock ARM driver calls, strings, data references and bindings
+  recover   infer and compile supported built-in callback sources twice, then compare
+  calibrate-arm  compare compiler profiles on pinned donor sources
+  source-trial   build pinned C candidates twice and compare a whole stock driver group
+  link-trial     build private ARM edits in a new pinned Kbuild checkout
+  verify-linked  compare both objects against stock and a linked trial
+  audit-linked   inventory linked controls, global references and module versions
+  audit-controls compare all functions in the linked control objects against both images
+  explain-linked trace store order and local branch differences in imported ARM sources
   doctor    check that the base kernel is good enough to start (gate 1)
   leads     find source files for modules no donor rule covers
   sweep     build every module from every donor, compare, rank
@@ -38,7 +69,7 @@ try:
     import elftools                                           # noqa: F401
 except ImportError:
     raise SystemExit("kr: pyelftools is missing. Run: python3 -m pip install --user -r requirements.txt")
-from krlib import build, recipes, repair, stock, release                       # noqa: E402
+from krlib import build, builtins, recipes, repair, stock, release, image, ota  # noqa: E402
 from krlib.config import ConfigError, Device, git, norm       # noqa: E402
 from krlib.elfmod import compare                              # noqa: E402
 
@@ -74,7 +105,10 @@ def targets(rows, only=None):
 def cmd_facts(dev, args):
     rows, parsed, loaded = stock.inventory(dev)
     stock.write(dev.reports/"modules.tsv", rows, stock.COLUMNS)
-    facts = dict(device=dev.name)
+    facts = dict(device=dev.name, loaded_list_supplied=dev.stock_loaded is not None,
+                 hardware=dev.raw.get("boot_test", {}).get("result", "never booted"),
+                 module_layout_crcs=sorted({f"{m.versions['module_layout']:#010x}" for m in parsed.values()
+                                            if "module_layout" in m.versions}))
     if dev.stock_kernel:
         kernel, config = stock.kernel_facts(dev.stock_kernel)
         facts.update(kernel)
@@ -114,18 +148,14 @@ def cmd_doctor(dev, args):
             check(True, f"donor {d.name} at {d.rev[:12]}")
         except (ConfigError, KeyError, ValueError, SyntaxError) as e:
             check(False, str(e))
-    want = dev.stock_config
-    if not want and (dev.reports/"stock.config").is_file():
-        want = dev.reports/"stock.config"
+    facts, embedded = stock.kernel_facts(dev.stock_kernel) if dev.stock_kernel else ({}, b"")
+    want = dev.stock_config.read_bytes() if dev.stock_config else embedded
     if want:
-        def options(path):
-            return set(re.findall(r"^(?:CONFIG_\w+=.*|# CONFIG_\w+ is not set)$", path.read_text().replace("\r", ""), re.M))
-        a, b = options(want), options(dev.out/".config")
+        a, b = stock.options(want), stock.options((dev.out/".config").read_bytes())
         drift = sorted(a ^ b)
         check(not drift, f"kernel config equals stock ({len(a)} lines)",
               f"{len(drift)} lines differ, e.g. {drift[:3]}. Usually a different compiler or missing host tool")
     if dev.stock_kernel:
-        facts, _ = stock.kernel_facts(dev.stock_kernel)
         header = dev.out/"include/generated/compile.h"
         text = (dev.out/".config").read_text()+(header.read_text() if header.is_file() else "")
         m = re.search(r'CONFIG_CC_VERSION_TEXT="(.*)"', text) or re.search(r'LINUX_COMPILER "(.*)"', text)
@@ -134,6 +164,15 @@ def cmd_doctor(dev, args):
         check(bool(version) and version[0] in built, f"compiler matches stock banner: {facts.get('compiler', '?')}",
               f"base was built with {built}")
     rows, parsed, _ = stock.inventory(dev)
+    if not rows:
+        check(bool(want), "stock config available for kernel-only build")
+        release_file = dev.out/"include/config/kernel.release"
+        check(release_file.is_file() and release_file.read_text().strip() == facts.get("release"),
+              f"kernel release equals {facts.get('release')}")
+        if bad:
+            raise SystemExit(f"{len(bad)} kernel-only checks failed")
+        print("Kernel-only checks passed. No module ABI was checked.")
+        return
     base, layout = stock.symvers(dev)
     vendor, clash = stock.vendor_exports(rows, parsed, base)
     counts, issues = stock.audit(rows, parsed, base, vendor)
@@ -492,6 +531,110 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("-d", "--device", default="device.toml", help="device.toml path")
     sub = p.add_subparsers(dest="command", required=True)
+    sub.add_parser("import-ota").add_argument("archive", type=Path)
+    s = sub.add_parser("capture-module-sources")
+    s.add_argument("name", help="module trial in device.toml")
+    s.add_argument("directory", type=Path, help="external build containing .tmp_versions")
+    s.add_argument("stem", help="Kbuild output name without .ko")
+    s.add_argument("--check", action="store_true")
+    for cmd in ("snapshot-corpus", "compare-corpus"):
+        s = sub.add_parser(cmd)
+        s.add_argument("run")
+        s.add_argument("name")
+        if cmd == "compare-corpus":
+            s.add_argument("--check", action="store_true")
+    s = sub.add_parser("profile-corpus")
+    s.add_argument("run", help="linked build to compare with the stock images")
+    s.add_argument("--stage", help="separate profile label under WORK/corpus-staging/RUN")
+    s.add_argument("--reconcile", help="require every candidate from this scout checkpoint in the staged census")
+    s.add_argument("--check", action="store_true", help="recompute and verify the saved profile and explorer")
+    for cmd in ("explain-registers", "explain-inline", "explain-repeated", "probe-module"):
+        s = sub.add_parser(cmd)
+        s.add_argument("run")
+        s.add_argument("trial")
+        s.add_argument("--check", action="store_true")
+    s = sub.add_parser("review-inventory")
+    s.add_argument("run")
+    s.add_argument("trial")
+    for cmd in ("recover-unit", "recover-adc"):
+        s = sub.add_parser(cmd)
+        s.add_argument("name")
+        s.add_argument("--check", action="store_true")
+        if cmd == "recover-unit":
+            s.add_argument("--preview", action="store_true",
+                           help="verify under reports/unit-probes before adding the unit to the next profile")
+    s = sub.add_parser("scan-policy")
+    s.add_argument("--check", action="store_true")
+    s = sub.add_parser("replay-policy")
+    s.add_argument("name")
+    s.add_argument("--check", action="store_true")
+    s = sub.add_parser("recover-policy")
+    s.add_argument("name")
+    s.add_argument("--check", action="store_true")
+    s = sub.add_parser("explain-order")
+    s.add_argument("run")
+    s.add_argument("--check", action="store_true")
+    s = sub.add_parser("explain-module-order")
+    s.add_argument("run")
+    s.add_argument("--checkpoint")
+    s.add_argument("--check", action="store_true")
+    s = sub.add_parser("explain-filenames")
+    s.add_argument("run")
+    s.add_argument("alternate")
+    s.add_argument("--check", action="store_true")
+    s = sub.add_parser("explain-module")
+    s.add_argument("run")
+    s.add_argument("stem", help="internal module name from modules.tsv")
+    s.add_argument("symbol")
+    s.add_argument("--check", action="store_true")
+    s = sub.add_parser("link-trial")
+    s.add_argument("run", help="new trial directory name under work/linked")
+    s.add_argument("-j", "--jobs", type=int, default=4)
+    s = sub.add_parser("verify-linked")
+    s.add_argument("run")
+    s.add_argument("name")
+    s.add_argument("--check", action="store_true")
+    s = sub.add_parser("source-trial")
+    s.add_argument("name")
+    s.add_argument("--explain", action="store_true", help="analyze store order and local branch differences")
+    s.add_argument("--check", action="store_true")
+    s.add_argument("--require-all", action="store_true")
+    s = sub.add_parser("audit-controls")
+    s.add_argument("run")
+    s.add_argument("--check", action="store_true")
+    s = sub.add_parser("explain-linked")
+    s.add_argument("run")
+    s.add_argument("--check", action="store_true")
+    s = sub.add_parser("audit-linked")
+    s.add_argument("run")
+    s.add_argument("--check", action="store_true")
+    s.add_argument("--preserve-imports", metavar="EARLIER_RUN",
+                   help="replay an earlier audit and fail if imported coverage or matches are lost")
+    sub.add_parser("calibrate-arm").add_argument("--check", action="store_true",
+                                                  help="reproduce the donor comparison without modifying it")
+    s = sub.add_parser("recover")
+    s.add_argument("--join-scheduling", action="store_true",
+                   help="recheck the baseline and try shared success paths with the pinned A32 compiler")
+    s.add_argument("name", nargs="?", help="driver group from [drivers.NAME]")
+    s.add_argument("--discover", action="store_true", help="discover sysfs callbacks without a driver group")
+    s.add_argument("--missing-from", type=Path, metavar="IMAGE", help="recover stock text names absent in a donor build")
+    s.add_argument("--check", action="store_true", help="replay against saved results without updating them")
+    s.add_argument("--require-all", action="store_true", help="exit 1 if any selected function is open")
+    s = sub.add_parser("driver")
+    s.add_argument("name", help="driver group from [drivers.NAME]")
+    s.add_argument("--object", type=Path, help="compare functions in an isolated ARM ELF object")
+    s.add_argument("--only", action="append", help="narrow object comparison to symbol glob, repeatable")
+    s = sub.add_parser("builtins")
+    s.add_argument("--trial", type=Path, help="rebuilt ARM Image, zImage or boot.img")
+    s.add_argument("--only", action="append", help="symbol glob, repeatable")
+    s.add_argument("--donor", action="append", default=[], help="search a pinned donor for symbol references")
+    s = sub.add_parser("builtin-edit")
+    s.add_argument("donor")
+    s.add_argument("file", nargs="+")
+    s.add_argument("--new", action="store_true", help="start files absent from the donor")
+    s = sub.add_parser("compare-kernel")
+    s.add_argument("stock", type=Path)
+    s.add_argument("trial", type=Path)
     sub.add_parser("facts")
     sub.add_parser("doctor")
     s = sub.add_parser("leads")
@@ -522,9 +665,227 @@ def main():
     release.cli(sub)
     args = p.parse_args()
     try:
+        if args.command == "compare-kernel":
+            result = image.compare(args.stock, args.trial)
+            print(json.dumps(result, indent=2))
+            raise SystemExit(int(result["status"] != "match"))
         dev = None if args.command == "compare" else Device(args.device)
+        if args.command == "capture-module-sources":
+            from krlib import corpus_modules
+            with locked(dev):
+                print(corpus_modules.capture_manifest(dev, args.name, args.directory, args.stem, args.check))
+            return
+        if args.command == "explain-module-order":
+            from krlib import module_order
+            with locked(dev):
+                print(module_order.run(dev, args.run, args.check, args.checkpoint)["groups"])
+            return
+        if args.command == "probe-module":
+            from krlib import module_probe
+            with locked(dev):
+                result = module_probe.run(dev, args.run, args.trial, args.check)
+                print("Additional agreements", len(result["gains"]), "losses", len(result["losses"]))
+            return
+        if args.command == "explain-repeated":
+            from krlib import corpus_repeated
+            with locked(dev):
+                report = corpus_repeated.follow(dev, args.run, args.trial, args.check)
+                print("Verified seed bodies and callback additions by round", report["rounds"])
+            return
+        if args.command == "explain-inline":
+            from krlib import inline_paths
+            with locked(dev):
+                results = inline_paths.run(dev, args.run, args.trial, args.check)
+                print({name: r["status"] for name, r in results.items()})
+            return
+        if args.command == "explain-registers":
+            from krlib import corpus_registers
+            with locked(dev):
+                result = corpus_registers.run(dev, args.run, args.trial, args.check)
+                print(result["reproduced"], "of", result["candidates"], "register hypotheses reproduced,",
+                      result["regressions"], "direct stock matches lost in probes")
+            return
+        if args.command == "review-inventory":
+            from krlib import corpus_branches
+            with locked(dev):
+                changed, digest = corpus_branches.review(dev, args.run, args.trial)
+                for path in changed:
+                    print(path)
+                print(len(changed), "units changed counts,", args.trial, digest)
+            return
+        if args.command in ("recover-unit", "recover-adc"):
+            from krlib import adc_recovery, unit_recovery
+            recovery = adc_recovery if args.command == "recover-adc" else unit_recovery
+            with locked(dev):
+                options = {"preview": args.preview} if args.command == "recover-unit" else {}
+                result = recovery.run(dev, args.name, args.check, **options)
+                print("Stock agreements added to the source file",
+                      result["kernel_trial"]["bindings"]["gained"])
+                if sections := result["kernel_trial"].get("sections"):
+                    print("Additional function-section agreements", sections["added"])
+            return
+        if args.command == "scan-policy":
+            from krlib import policy_attr
+            with locked(dev):
+                result = policy_attr.scan(dev, args.check)
+                print("Policy candidates", sorted(result["candidates"]), "other pairs", len(result["pending"]))
+            return
+        if args.command == "replay-policy":
+            from krlib import policy_replay
+            with locked(dev):
+                result = policy_replay.run(dev, args.name, args.check)
+                print(len(result["traces"]), "matching policy callback traces with modeled sscanf")
+            return
+        if args.command == "recover-policy":
+            from krlib import policy_attr
+            with locked(dev):
+                result = policy_attr.run(dev, args.name, args.check)
+                print(", ".join(sorted(result["functions"])), "verified with",
+                      len(result["preserved_direct"]), "donor agreements preserved")
+            return
+        if args.command == "explain-order":
+            from krlib import corpus_order
+            with locked(dev):
+                report = corpus_order.run(dev, args.run, args.check)
+                print(report["findings"], "open instruction-order leads among", report["candidates"])
+            return
+        if args.command == "explain-filenames":
+            from krlib import corpus_diagnostics
+            with locked(dev):
+                result = corpus_diagnostics.run(dev, args.run, args.alternate, args.check)
+                print(result["explained"], "existing gains reproduced by changing only the filename")
+            return
+        if args.command == "explain-module":
+            from krlib import module_context
+            with locked(dev):
+                print(module_context.run(dev, args.run, args.stem, args.symbol, args.check))
+            return
+        if args.command in ("snapshot-corpus", "compare-corpus"):
+            from krlib import corpus_delta
+            with locked(dev):
+                if args.command == "snapshot-corpus":
+                    print(corpus_delta.checkpoint(dev, args.run, args.name))
+                else:
+                    print(corpus_delta.compare(dev, args.run, args.name, args.check))
+            return
+        if args.command == "profile-corpus":
+            from krlib import corpus_profile, corpus_view
+            from krlib.workspace import identifier
+            run = identifier(args.run)
+            folder = dev.reports/"corpus"/run
+            if args.reconcile and not args.stage:
+                raise ConfigError("use --stage with --reconcile to protect the published inventory")
+            with locked(dev):
+                if args.stage:
+                    folder = dev.work/"corpus-staging"/run/identifier(args.stage)
+                    if not folder.resolve().is_relative_to(dev.work.resolve()):
+                        raise ConfigError("stage outside the device work area")
+                    if not args.check:
+                        if folder.exists():
+                            raise ConfigError("stage label already used, choose a new label or use --check")
+                        folder.mkdir(parents=True)
+                if args.reconcile:
+                    from krlib import scout_queue, scout_reconcile
+                    scout_queue.run(dev, run, args.reconcile, check=True)
+                summary = corpus_profile.run(dev, run, check=args.check, destination=folder)
+                path = corpus_view.write(folder, dev.name, run, args.check)
+                if args.reconcile:
+                    print(scout_reconcile.run(dev, run, args.reconcile, folder, args.check)["counts"])
+                counts = summary["overall"]
+                print(f"{counts['verified']:,} verified of {counts['total']:,} named locations, "
+                      f"{counts['remaining']:,} open, {summary['absent_candidates']:,} stock-only leads")
+                print(path)
+            return
+        if args.command == "explain-linked":
+            from krlib import arm_differences
+            with locked(dev):
+                arm_differences.explain(dev, args.run, args.check)
+            return
+        if args.command == "audit-controls":
+            from krlib import control_audit
+            with locked(dev):
+                control_audit.audit(dev, args.run, args.check)
+            return
+        if args.command == "audit-linked":
+            from krlib import linked, link_audit
+            with locked(dev):
+                if args.preserve_imports:
+                    if args.preserve_imports == args.run:
+                        raise ConfigError("choose two different linked runs")
+                    previous = link_audit.audit(dev, args.preserve_imports, check=True)
+                result = link_audit.audit(dev, args.run, args.check)
+                if args.preserve_imports:
+                    changes = linked.import_delta(previous, result)
+                    print(json.dumps(changes, sort_keys=True, indent=2))
+                    if any(row["lost"] or row["dropped"] for row in changes.values()):
+                        raise SystemExit(1)
+            return
+        if args.command == "verify-linked":
+            from krlib import linked
+            with locked(dev):
+                linked.verify(dev, args.run, args.name, args.check)
+            return
+        if args.command == "link-trial":
+            from krlib import linked
+            with locked(dev):
+                linked.trial(dev, args.run, args.jobs)
+            return
+        if args.command == "source-trial":
+            from krlib import source_trial
+            with locked(dev):
+                report = source_trial.run(dev, args.name, args.check)
+                if args.explain:
+                    from krlib import arm_differences
+                    arm_differences.explain_source(dev, args.name, report, args.check)
+                if args.require_all and (report["open"] or report["open_tables"] or report["missing_imports"]):
+                    raise SystemExit(1)
+            return
+        if args.command == "calibrate-arm":
+            from krlib import calibration
+            with locked(dev):
+                calibration.run(dev, args.check)
+            return
+        if args.command == "recover":
+            from krlib import recover
+            if sum(map(bool, (args.name, args.discover, args.missing_from))) != 1:
+                raise ConfigError("choose one driver name, --discover or --missing-from IMAGE")
+            with locked(dev):
+                if args.join_scheduling:
+                    if not args.name:
+                        raise ConfigError("join scheduling requires a named supply driver")
+                    from krlib import supply_join
+                    report = supply_join.run(dev, args.name, args.check)
+                elif dev.raw.get("drivers", {}).get(args.name, {}).get("kernel_family") == "sysfs-boolean":
+                    from krlib import arm_boolean
+                    report = arm_boolean.run(dev, args.name, args.check)
+                else:
+                    report = recover.recover(dev, args.name, args.discover, args.missing_from, args.check)
+                if args.require_all and (report["open"] or report["replay_open"] or report.get("kernel_trial", {}).get("open")):
+                    raise SystemExit(1)
+            return
+        if args.command == "driver":
+            from krlib import driver
+            with locked(dev):
+                return driver.collect(dev, args.name, args.object, args.only)
+        if args.command == "builtins":
+            with locked(dev):
+                result = builtins.inventory(dev, args.trial, args.only, donors=args.donor)
+                release.report(dev, "builtins", result)
+                print(dict(result["counts"]))
+                if args.trial and result["counts"].keys() != {"identical"}:
+                    raise SystemExit(1)
+            return
+        if args.command == "builtin-edit":
+            return builtins.edit(dev, dev.donor(args.donor), args.file, args.new)
+        if args.command == "import-ota":
+            with locked(dev):
+                print(ota.capture(dev, args.archive))
+            return cmd_facts(dev, args)
         if args.command in ("doctor", "sweep", "edit", "try", "adopt"):
-            for path in (dev.base/"Makefile", dev.out/".config", dev.out/"Module.symvers"):
+            required = [dev.base/"Makefile", dev.out/".config"]
+            if args.command != "doctor":
+                required.append(dev.out/"Module.symvers")
+            for path in required:
                 if not path.is_file():
                     raise ConfigError(f"{path} is missing. Build the base kernel with its modules first, see [base] in {dev.file.name}")
         if args.command in ("native", "layout", "placement", "dependencies", "assemble", "manifest", "release-check"):

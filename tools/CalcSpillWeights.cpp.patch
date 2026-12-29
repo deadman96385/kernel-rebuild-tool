@@ -1,0 +1,10 @@
+--- a/CalcSpillWeights.cpp
++++ b/CalcSpillWeights.cpp
+@@ -0,0 +1 @@
++#include "llvm/Support/CommandLine.h"
+@@ -28,0 +30,2 @@
++static cl::opt<unsigned> RematCost("remat-cost-percent", cl::init(50),
++    cl::desc("Relative spill weight for rematerializable intervals, in percent"));
+@@ -298 +301 @@
+-    totalWeight *= 0.5F;
++    totalWeight *= RematCost / 100.0F;

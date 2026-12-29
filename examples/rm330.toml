@@ -1,0 +1,62 @@
+# DJI RC. Copy into a private device folder before importing the local package.
+name = "DJI RC RM330 01.03.2500"
+work = "work"
+
+[firmware]
+member = "rm330_0205_v00.15.00.36_20260714.pro.fw.sig"
+sha256 = "f321fca353f68f444e16e78da8334ac1292b6c3a5a2ce3048f3c39224e2c066d"
+partitions = ["vendor", "system"]
+
+[stock]
+kernel = "stock/zImage"
+modules = "stock/modules"
+
+[base]
+arch = "arm"
+src = "donors/kernel-4.9"
+out = "out/kernel"
+# Same Linux patch level and SoC family. DJI's precise commit is unknown.
+rev = "04a74cdb1d9682dda06c54a08352baeaeb3a9581"
+
+[vars]
+kernel_version = "4.9"
+
+[builtins]
+symbols = ["dji_*"]
+integrate = false
+
+[drivers.battery]
+symbols = ["dji_bat_*", "dji_battery_*", "dji_ac_*"]
+compatible = ["dji,primary-battery"]
+config = ["CONFIG_BATTERY_DJI_PRIMARY", "CONFIG_BATTERY_DJI_EXTERNAL"]
+
+[drivers.s1]
+symbols = ["dji_s1_*", "s1_power_show", "s1_power_store"]
+compatible = ["dji,s1"]
+
+[[workspace]]
+name = "qualcomm"
+root = "donors"
+
+[[workspace.project]]
+name = "msm"
+mount = "kernel-4.9"
+role = "base"
+url = "https://github.com/CodeLinaro-mirror/la_kernel_msm-4.9.git"
+rev = "04a74cdb1d9682dda06c54a08352baeaeb3a9581"
+defconfig = ["arch/arm/configs/msm8953-perf_defconfig"]
+
+# Starting settings only. Supply the matching toolchain before a parity build.
+[native]
+backend = "kbuild"
+kernel = "kernel-4.9"
+defconfig = "olddefconfig"
+stock_config = true
+goals = ["zImage", "modules"]
+make = ["CROSS_COMPILE=arm-linux-androideabi-", "CC=clang", "HOSTCFLAGS=-fcommon"]
+outputs = ["out/kernel"]
+symvers = ["out/kernel/Module.symvers"]
+compare_kernel = "out/kernel/arch/arm/boot/zImage"
+
+[native.artifacts]
+"out/kernel/arch/arm/boot/zImage" = "present"
