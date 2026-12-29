@@ -34,6 +34,7 @@
   audit-controls compare all functions in the linked control objects against both images
   explain-linked trace store order and local branch differences in imported ARM sources
   doctor    check that the base kernel is good enough to start (gate 1)
+  compiler-trial  measure a candidate compiler on a small sample before any source work
   leads     find source files for modules no donor rule covers
   sweep     build every module from every donor, compare, rank
   edit      make a private editable copy of the best candidate
@@ -69,7 +70,7 @@ try:
     import elftools                                           # noqa: F401
 except ImportError:
     raise SystemExit("kr: pyelftools is missing. Run: python3 -m pip install --user -r requirements.txt")
-from krlib import build, builtins, recipes, repair, stock, release, image, ota  # noqa: E402
+from krlib import build, builtins, recipes, repair, stock, release, image, ota, toolchain  # noqa: E402
 from krlib.config import ConfigError, Device, git, norm       # noqa: E402
 from krlib.elfmod import compare                              # noqa: E402
 
@@ -123,6 +124,10 @@ def cmd_facts(dev, args):
                  loaded_but_not_packaged=sorted(loaded-names),
                  same_name_different_content=sorted(k for k, v in versions.items() if len(v) > 1),
                  vermagic=dict(Counter(r["vermagic"] for r in rows)))
+    names = toolchain.identify(dev)
+    facts["compilers"] = dict(kernel=names["kernel"].label() if names["kernel"] else "unknown",
+                              modules={c.label(): n for c, n in names["modules"].most_common()},
+                              modules_without_compiler=len(names["silent"]))
     (dev.reports/"facts.json").write_text(json.dumps(facts, indent=1)+"\n")
     print(json.dumps(facts, indent=1))
     if facts.get("source_commit"):
@@ -156,13 +161,12 @@ def cmd_doctor(dev, args):
         check(not drift, f"kernel config equals stock ({len(a)} lines)",
               f"{len(drift)} lines differ, e.g. {drift[:3]}. Usually a different compiler or missing host tool")
     if dev.stock_kernel:
-        header = dev.out/"include/generated/compile.h"
-        text = (dev.out/".config").read_text()+(header.read_text() if header.is_file() else "")
-        m = re.search(r'CONFIG_CC_VERSION_TEXT="(.*)"', text) or re.search(r'LINUX_COMPILER "(.*)"', text)
-        built = m[1] if m else "unknown"
-        version = re.search(r"[\d.]{3,}", facts.get("compiler", ""))
-        check(bool(version) and version[0] in built, f"compiler matches stock banner: {facts.get('compiler', '?')}",
-              f"base was built with {built}")
+        row = toolchain.status(dev, using=toolchain.built(dev.out))
+        check(row["result"] == "match", f"base compiler matches stock: {row['stock']}",
+              f"base was built with {row['using']}. Broad commands stay blocked, see references/compiler.md")
+        others = [c for c in row["modules"] if c != row["stock"]]
+        if others:
+            print("note  some stock modules name another compiler: "+", ".join(f"{c} ({row['modules'][c]})" for c in others[:4]))
     rows, parsed, _ = stock.inventory(dev)
     if not rows:
         check(bool(want), "stock config available for kernel-only build")
@@ -455,6 +459,43 @@ def cmd_adopt(dev, args):
         raise SystemExit("not adopted, still open. Only a match or a pure debug-text difference counts: "+", ".join(failed))
 
 
+GATED = {"sweep": "module", "recover": "kernel", "recover-unit": "kernel", "recover-adc": "kernel",
+         "recover-policy": "kernel", "source-trial": "kernel", "calibrate-arm": "kernel", "link-trial": "kernel",
+         "probe-module": "kernel"}
+
+
+def gate(dev, args):
+    """Stop work whose result depends on the compiler. Replays and narrow sweeps stay available."""
+    scope = GATED.get(args.command)
+    if not scope or getattr(args, "check", False) or getattr(args, "only", None):
+        return
+    using = None
+    if args.command == "link-trial":
+        from krlib import linked
+        stage = dev.raw.get("linked_trial", {}).get("compiler_stages", {}).get(args.run)
+        spec = dev.raw.get("compiler_benchmark", {}).get(stage)
+        using = toolchain.parse(spec["banner"]) if spec else toolchain.of_command(linked.settings(dev, args.run)[2])
+    toolchain.require(dev, args.command, scope, using)
+
+
+def cmd_compiler_trial(dev, args):
+    from krlib import linked
+    out = linked.location(dev, args.run)/"out/kernel" if args.run else None
+    with locked(dev):
+        for path in args.compiler:
+            report, row = toolchain.trial(dev, path, units=args.units, out=out, prefix=args.prefix)
+            print(f"{report}: {len(row['units'])} files, {len(row['failed'])} failed")
+            if row["failed"]:
+                print("  first failure:", row["failed"][0]["error"][:200])
+    want = toolchain.identify(dev)["kernel"]
+    print(f"stock kernel: {want.label() if want else 'unknown'}")
+    print(f"{'exact':>7} {'size':>7} {'base':>7}  compiler")
+    for row in toolchain.ranking(dev):
+        t, name = row["total"], toolchain.Compiler(**row["identity"]) if row["identity"] else None
+        print(f"{t['exact']/t['functions']:7.1%} {t['same_size']/t['functions']:7.1%} {t['base_same_size']/t['functions']:7.1%}  "
+              f"{name.label() if name else 'unknown'}{'  = stock' if toolchain.same(want, name) else ''}  {row['compiler']}")
+
+
 def cmd_leads(dev, args):
     """Source paths compiled into stock modules, then plain file names."""
     path = dev.reports/"targets.tsv"
@@ -637,6 +678,11 @@ def main():
     s.add_argument("trial", type=Path)
     sub.add_parser("facts")
     sub.add_parser("doctor")
+    s = sub.add_parser("compiler-trial")
+    s.add_argument("compiler", nargs="*", type=Path, help="candidate clang or its sandbox launcher. Omit to show the ranking")
+    s.add_argument("--run", help="take the sample from a linked trial instead of the base build")
+    s.add_argument("--units", type=int, default=12, help="number of C files to sample")
+    s.add_argument("--prefix", help="folder with the assembler, replaces the recorded --prefix")
     s = sub.add_parser("leads")
     s.add_argument("--only", action="append")
     s = sub.add_parser("sweep")
@@ -670,6 +716,10 @@ def main():
             print(json.dumps(result, indent=2))
             raise SystemExit(int(result["status"] != "match"))
         dev = None if args.command == "compare" else Device(args.device)
+        if dev:
+            gate(dev, args)
+        if args.command == "compiler-trial":
+            return cmd_compiler_trial(dev, args)
         if args.command == "capture-module-sources":
             from krlib import corpus_modules
             with locked(dev):
