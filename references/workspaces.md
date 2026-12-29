@@ -114,6 +114,22 @@ Only literal lists of module paths are supported. Review computed selections aga
 
 A digest approves one exact file for local assembly. Check provenance and redistribution terms separately. Stock modules, dumps and unapproved objects stay out of release trees. Firmware represented as C data needs manual review. For a kernel without packaged modules, explicitly set `kernel_only = true` under `[release]` and declare at least one artifact.
 
+## Put the result on the donor's real history
+
+Fetch the donors with full history, then rank every commit against the finished source:
+
+```bash
+python3 -m krlib.donor_base DONOR_CLONE FINISHED_SOURCE --refs remotes --since 2020-01-01
+```
+
+Start the release branch at the closest release merge, not at the newest branch. Check that the kernel and module donors point to the same release date. A later start makes fixes that the vendor never had look like deliberate removals. For a single file that stays far away, compare it with its own older revisions. The vendor may have gone back to one.
+
+Put changes on top by topic. Import a borrowed driver unchanged in one commit and adapt it in the next. Then:
+
+* Build with the donor's own `Kbuild` files in the original folder layout. For a Qualcomm 4.9 tree, that is `O=$OUT/obj/kernel/msm-4.9` and `M=../../vendor/...`, with a link to each `Kbuild` in the output folder.
+* If stock warnings contain full paths, mount the sources read-only at the original path in a sandbox. This replaces any path edits in the source.
+* Compare first without `#line` markers. Add only the markers that the byte comparison requires, in one last commit that users can drop.
+
 ## Build and verify locally
 
 Run the following in the device folder, substituting the path to the kit.
