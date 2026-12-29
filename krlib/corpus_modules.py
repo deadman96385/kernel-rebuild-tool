@@ -15,7 +15,7 @@ from elftools.elf.elffile import ELFFile
 from . import build, corpus_inline, donor_functions, elfmod, linked, module_bodies, module_locals, native
 from .config import ConfigError, git, tomllib
 from .workspace import identifier
-from . import module_anchors, module_aliases
+from . import module_anchors, module_aliases, scan_cache
 
 
 def kbuild(cfg, sources):
@@ -615,6 +615,38 @@ def reproduce(dev, run, name, check, control=None):
     """Build twice from empty directories at the same path for __FILE__ literals."""
     root, files, info = setup(dev, run, name, control)
     parent = dev.work/"module-trials"/identifier(run)/identifier(name)
+    inputs = dict(name=name, info=info, control=control, recipe=dev.raw["module_trial"][name],
+                  folder=str(parent), env=dev.build.get("env", {}), host=host_tools(info["args"]),
+                  tree=scan_cache.tree(root/"tree"), out=scan_cache.tree(root/"out/kernel"),
+                  code=scan_cache.code("corpus_modules", "build_twice", "compile_set")) if not check else {}
+    updates, warnings, artifacts, owners = scan_cache.reuse(
+        dev, "module-builds", inputs, lambda: build_twice(dev, root, files, dict(info), parent, name, control),
+        enabled=not check)
+    info.update(updates)
+    info.update(repeated_builds=2, warnings=warnings,
+                artifacts={n: sha256(blob).hexdigest() for n, blob in artifacts.items()})
+    archive = parent/sha256(json.dumps(info, sort_keys=True).encode()).hexdigest()
+    for path, blob in {**artifacts, **files}.items():
+        dest = archive/path
+        if dest.exists() or check:
+            if not dest.is_file() or dest.read_bytes() != blob:
+                raise ConfigError(f"changed or missing module artifact {dest}")
+        else:
+            build.put(dest, blob)
+    info["archive"] = str(archive)
+    return info, owners
+
+
+def host_tools(args):
+    """Identify the assembler, linker and make used around the pinned compiler."""
+    prefix = next((a.partition("=")[2] for a in args if a.startswith("CROSS_COMPILE=")), "")
+    tools = [shutil.which(t, path="/usr/bin:/bin") for t in (prefix+"as", prefix+"ld", prefix+"objcopy", "make")]
+    return {t: build.digest(Path(t)) for t in tools if t}
+
+
+def build_twice(dev, root, files, info, parent, name, control):
+    """Two clean builds. Return fields for the record, warnings, artifacts and source owners."""
+    before = dict(info)
     if not parent.resolve().is_relative_to(dev.work.resolve()):
         raise ConfigError("module build outside private workspace")
     parent.mkdir(parents=True, exist_ok=True)
@@ -663,18 +695,7 @@ def reproduce(dev, run, name, check, control=None):
             previous = artifacts, warnings, owners
         finally:
             shutil.rmtree(folder)
-    info.update(repeated_builds=2, warnings=warnings,
-                artifacts={n: sha256(blob).hexdigest() for n, blob in artifacts.items()})
-    archive = parent/sha256(json.dumps(info, sort_keys=True).encode()).hexdigest()
-    for path, blob in {**artifacts, **files}.items():
-        dest = archive/path
-        if dest.exists() or check:
-            if not dest.is_file() or dest.read_bytes() != blob:
-                raise ConfigError(f"changed or missing module artifact {dest}")
-        else:
-            build.put(dest, blob)
-    info["archive"] = str(archive)
-    return info, owners
+    return {k: v for k, v in info.items() if before.get(k) != v}, warnings, artifacts, owners
 
 
 def compare_rows(rows, old, new, stem, owners, trial, credit, *, private_jumps=False,

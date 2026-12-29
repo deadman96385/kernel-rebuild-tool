@@ -16,7 +16,7 @@ from elftools.elf.elffile import ELFFile
 
 from . import build, builtins, corpus_inline, corpus_locals, corpus_sections, driver, linked, native, stock
 from .config import ConfigError, Device, git
-from . import corpus_data, corpus_extents, corpus_modules, corpus_nested, corpus_repeated, module_aliases
+from . import corpus_data, corpus_extents, corpus_modules, corpus_nested, corpus_repeated, module_aliases, scan_cache
 from .elfmod import Module
 from .workspace import identifier
 
@@ -797,14 +797,25 @@ def control_names(dev, run):
     return names
 
 
-def scan_control(dev, run, name, manifest, blob):
+def scan_control(dev, run, name, manifest, blob, check=True):
     """Build independent evidence. Never import verdicts from another control."""
-    inputs, reports = {}, {}
+    inputs = {}
     _, record, out, data = linked.artifacts(dev, name)
     root = linked.location(dev, name)
     exports = check_control(linked.location(dev, run)/"out/kernel", out, manifest, record)
     inputs[name+"/linked.json"] = build.digest(root/"linked.json")
     inputs[name+"/vmlinux"] = build.digest(out/"vmlinux")
+    key = dict(name=name, pins=inputs, stock=sha256(blob).hexdigest(), linked=sha256(data).hexdigest(),
+               record=record, tree=scan_cache.tree(root/"tree"), out=scan_cache.tree(out),
+               code=scan_cache.code("corpus_profile", "scan_body")) if not check else {}
+    body = scan_cache.reuse(dev, "controls", key, lambda: scan_body(name, root, out, record, blob, data),
+                            enabled=not check)
+    return (record, exports, inputs, *body)
+
+
+def scan_body(name, root, out, record, blob, data):
+    """Everything in a control scan that depends only on the pinned inputs."""
+    reports = {}
     fresh = Image(blob)
     items, skipped, refs, output, regions, complete = direct(fresh, Image(data), root/"tree", out, record)
     reports[f"nested-{name}.json"] = json.dumps(fresh.nested_bodies, sort_keys=True, indent=2)+"\n"
@@ -814,7 +825,7 @@ def scan_control(dev, run, name, manifest, blob):
     reports[f"regions-{name}.json"] = json.dumps(dict(output=output, regions=regions), indent=2,
                                                   sort_keys=True)+"\n"
     reports[f"functions-{name}.tsv"] = tsv(fresh.rows.values(), FIELDS)
-    return record, exports, inputs, fresh.rows, refs, complete, skipped, reports
+    return fresh.rows, refs, complete, skipped, reports
 
 
 def scan_modules(dev, run, check):
@@ -867,7 +878,7 @@ def run(dev, run, check=False, *, destination=None, worker_limit=None):
         def schedule(fn, *args):
             return pool.submit(fn, *args).result if pool else partial(fn, *args)
         modules = schedule(scan_modules, dev, run, check)
-        scans = {n: schedule(scan_control, dev, run, n, manifest, blob) for n in names}
+        scans = {n: schedule(scan_control, dev, run, n, manifest, blob, check) for n in names}
         return assemble(dev, run, check, manifest, out, data, blob, modules, scans,
                         destination=destination)
 
