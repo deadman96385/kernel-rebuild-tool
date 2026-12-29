@@ -30,7 +30,8 @@ def render(dev, recipe):
     cp.checked_file(dev.stock_kernel, cfg["stock_sha256"])
     outputs = {}
     for path, pin in sorted(recipe["proofs"].items()):
-        src = dev.root/native.relative(path)
+        cp.require(path.startswith("reports/"), "expected device report")
+        src = dev.reports/native.relative(path.removeprefix("reports/"))
         cp.require(src.resolve() == src and src.is_relative_to(dev.reports), "expected device report")
         cp.checked_file(src, pin)
         report["proofs"][path] = pin

@@ -46,7 +46,12 @@ Run `python3 kr.py -d DEVICE.toml COMMAND`. Append `--help` to any command for o
 | `import-ota`, `compare-kernel` | Import a legacy ARM block update or compare Linux payloads and appended device trees. |
 | `builtins`, `builtin-edit`, `native WORKSPACE --builtins` | Locate built-in symbols, edit private copies of pinned source files and compare a fresh kernel build. |
 | `recover NAME`, `recover --discover`, `recover --missing-from IMAGE` | Infer ARM callback C, compile twice and verify against stock. Add `--check` to replay saved results. |
+| `next` | Read the reports, group what is open by cause, and name the next command. |
 | `facts`, `doctor` | Inventory firmware and check the base config, compiler, symbols, and version checksums. |
+| `compiler-trial` | Measure candidate compilers on a small sample. Broad commands stop until the [compiler](references/compiler.md) matches stock. |
+| `profile-corpus`, `explain-drift` | Count proven functions in the [whole kernel](references/whole-kernel.md) and find causes shared by several functions. |
+| `tool [NAME]` | List or run every specialised check. |
+| `split-config`, `scratch` | Keep recipes in `experiments/` and one-off scripts in the work folder. |
 | `layout`, `native` | Inspect project mounts and prebuilts. Build a pinned workspace in a disposable checkout. |
 | `sweep`, `leads` | Find local donor recipes, try build fixes, rank candidates, and locate missing sources. |
 | `edit`, `try`, `adopt` | Edit a private copy, rebuild it, and save the accepted recipe and patch. |

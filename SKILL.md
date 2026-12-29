@@ -19,33 +19,9 @@ A device folder holds `device.toml`, plus what the tool writes: `reports/`, `STA
 
 ## Phases
 
-For a clean legacy ARM delivery, use the [independent source workflow](references/independent-source.md). Keep per-function evidence, clean rebuilds, exact file equality, ABI compatibility and live hardware evidence separate. Publish a staged census only after checking every earlier queue and preserving each prior verification.
+Run `next` at the start of a session, after each batch and after a context reset. It reads the reports, groups what is open by cause and names the next command.
 
-When several recovery passes are running, use the [parallel scouting workflow](references/legacy-arm.md#scout-several-families-in-parallel). Screen archived builds before starting new ones. Rank recurring immediates, check shared headers against multiple consumers, and trace module load order on held-out source files. Deduplicate candidate locations against an immutable checkpoint and keep export conflicts out of the recovery count.
-
-For a whole-kernel progress report after a linked ARM trial, run [profile-corpus RUN](references/legacy-arm.md#profile-the-whole-stock-image) and open `reports/corpus/RUN/index.html`. Review the largest open areas, stock-only ranges and separate module inventory. Select **One open location per file** to isolate remaining bodies. Run `explain-order RUN` for recurring A32 instruction order differences. Treat those as open leads. For [independent linked builds](references/legacy-arm.md#compare-independent-linked-builds), use `preserve-genksyms` for tree-wide filename mappings and check the complete export table before combining results. Replay with `--check`. Keep verified function bodies separate from whole-driver readiness.
-
-For [source-backed external modules](references/legacy-arm.md#rebuild-external-arm-modules-from-source), configure pinned module trials. Use `capture-module-sources TRIAL DIRECTORY STEM` for common legacy Kbuild inputs. The profile builds each trial twice, preserves per-build results and counts overlapping function matches once.
-
-For ARM register save and restore differences, test a whole-build compiler preference on separate known-source controls and replay the holdout. See [compiler calibration](references/legacy-arm.md#calibrate-arm-compiler-choices). A compiler experiment never changes the comparison rules. Keep the actual stock compiler and integration status explicit.
-
-When packaged modules name a compiler release, [benchmark it in isolation](references/legacy-arm.md#evaluate-an-external-arm-compiler) on pinned controls, holdouts and archived C revisions. Keep the original reports, map all altered header consumers and check complete callers for inlined behavior. Separate archive and registration evidence from verified function counts.
-
-For I2C devices, check [inline register recovery](references/legacy-arm.md#recover-i2c-probes-and-inline-register-writes) and `i2c_candidates` in the stock-only inventory. Include interrupt callbacks, inspect the device-tree evidence and replay the probe error paths.
-
-For a partial C donor, use [source-trial](references/legacy-arm.md#compare-partial-c-donors) to rebuild and compare the full stock selection, including unprefixed helpers. Track inline sites through their enclosing bodies. Keep missing source, short functions and unresolved data explicit.
-
-For a recovered platform, I2C or procfs driver with agreeing header trials, use [linked kernel verification](references/legacy-arm.md#verify-built-ins-in-a-linked-kernel). Run `link-trial RUN` on a private checkout, then `verify-linked RUN NAME` for each selected driver and `audit-linked RUN` for imported driver objects, initcall order, shared state and module versions. Replay both reports with `--check`. Pass `--preserve-imports EARLIER_RUN` to `audit-linked` to check imported symbol coverage and retain all earlier matches. Use `explain-linked RUN` to trace local branch distances and store order in audited imports. Run `audit-controls RUN` for the whole configured control objects and replay it with `--check`. Keep unresolved callers, hardware behavior and release readiness separate.
-
-For AI-assisted reconstruction, treat proposed C as a hypothesis. Check field accesses against callback owners and donor headers. Turn common observations into bounded rules, test incorrect variants, and replay previously agreeing functions on the available devices. Check the separate kernel trial and table verdicts when present. Emulated samples never close a strict mismatch. See [iterating on open callbacks](references/legacy-arm.md#iterate-on-open-callbacks).
-
-For dual-supply initializers with a shared success path, try [recover NAME --join-scheduling](references/legacy-arm.md#replay-shared-success-paths-in-supply-initialization). Review the independent donor controls and replay both builds. Keep unresolved OF table sizes open.
-
-For missing ARM built-ins, begin with [automatic source trials](references/legacy-arm.md#automatic-source-trials). Run `recover --missing-from IMAGE` against the linked donor, `recover --discover` for unnamed sysfs families, or `recover NAME` for one device group. Repeat with `--check` and record the compiler digest. Read the generated TSV before writing code. Verify accepted field accesses against donor structures and focus manual reconstruction on open functions. Never treat a set of isolated callback matches as an entire driver.
-
-For a driver with little or no source, define a \`[drivers.NAME]\` group. Run \`driver NAME\` for annotated ARM instructions, callback pointers, strings, direct calls and device tree evidence. Cross-check against the pinned subsystem headers. Reconstruct a small C unit and compile it separately, then run \`driver NAME --object FILE.o --only GLOB\`. Check every unresolved relocation and missing function. Move supported changes into the native source tree through \`builtin-edit\`. Keep evidence, object trials and partial source outside the release. Only a fresh linked build can verify integration.
-
-For a legacy ARM kernel, first read [Recovering built-in drivers](references/legacy-arm.md). Use `import-ota` for a compatible full update. Run `builtins` to inventory linked text even when no .ko files exist. During base recovery, use `builtins --only GLOB --donor NAME`, `builtin-edit` and `native WORKSPACE --builtins` to find source, apply private edits and compare the linked result. Recover one driver family at a time, including its Kconfig, Kbuild, OF bindings, data and callers. Record unresolved names, input revisions and remaining differences. A named text span can include padding or references. Inlined functions need their callers checked. Review the edits before setting `builtins.integrate` for assembly. Keep base and module verification separate.
+If drivers are built into the kernel image, as on most legacy ARM devices, follow [whole-kernel.md](references/whole-kernel.md) instead of phases 4 and 5. The compiler gate below applies to both.
 
 Do them in order. Each gate exists because skipping it cost hours in the past.
 
@@ -53,7 +29,7 @@ Do them in order. Each gate exists because skipping it cost hours in the past.
 
 **1a. Source layout.** Read [workspaces.md](references/workspaces.md). Group donors by release and record each project, full Git revision, native mount and role. Run `layout` before making placement decisions. Use manifests, Kleaf, Kbuild, stock compiler paths and sibling trees as evidence. A reused module keeps its original subsystem path. Place reconstructed sources beside their subsystem peers. Never invent a device-wide driver directory. Keep product names in genuine board configuration, board DTS and device-specific code.
 
-**2. Base kernel, gate 1.** Build the base with the exact compiler and host tools, then run `doctor` until it passes. Do not work on modules before that. A wrong base makes every later comparison wrong.
+**2. Base kernel, gate 1.** Build the base with the exact compiler and host tools, then run `doctor` until it passes. Do not work on modules before that. A wrong base makes every later comparison wrong. `facts` names the compiler from the stock modules, because the kernel banner can hide the vendor. With the wrong compiler, `sweep` and the recovery commands refuse to start. Measure candidates with `compiler-trial` and follow [compiler.md](references/compiler.md). Never record an exception only to get past the gate.
 
 **3. Boot test, gate 2.** Give the user the rebuilt base kernel with the *stock* modules, and what to check. The user does any flashing. Record the answer under `[boot_test]`. Continue with phase 4 while waiting, but keep "never booted" visible in every report. Ask again after each large batch of adopted modules.
 
@@ -97,7 +73,7 @@ For legacy Kbuild trees, use `native WORKSPACE --dtbs-only` to compile the selec
 - **Reconstruct from evidence, do not fake a match.** Source written from the stock binary's behaviour is expected. Padding, dummy code or edited reports are not. Do not embed stock machine code as arrays unless the user allows it, and list it separately if they do.
 - **Replay tests only where the code differs.** Emulating a rebuilt function that is already identical proves nothing new. Use them while a reconstructed function still differs, or as a specification for an upstream driver.
 - **Check once per batch.** `try` while iterating, one full `sweep` before a commit.
-- **No new per-module scripts.** If `kr.py` lacks something general, add it there with a test. Device facts belong in `device.toml`.
+- **No new per-module scripts.** Check `tool` first. If `kr.py` lacks something general, add it there with a test. One-off questions go in `scratch NAME`, with the result written down. Device facts belong in `device.toml`, recipes in `experiments/`.
 - **No hand-written counts.** Point to `STATUS.md`. Every report states how many modules are still open.
 - **Commit** a batch of adopted modules or one shared fix at a time, only if the user asked for commits.
 - **Ask before** flashing, changing security settings, publishing, or sharing dumps.
@@ -112,4 +88,4 @@ Split by module family after phase 4, never before. Give each agent a list of mo
 
 ## Changing the kit
 
-Run `python3 -m unittest discover -s tests -v`. Run the [optional device checks](README.md#local-integration-tests) when the local sources are available.
+Run `python3 -m unittest discover -s tests -v`. Run the [optional device checks](README.md#troubleshooting-and-tests) when the local sources are available.
