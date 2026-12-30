@@ -21,7 +21,7 @@ A device folder holds `device.toml`, plus what the tool writes: `reports/`, `STA
 
 Run `next` at the start of a session, after each batch and after a context reset. It reads the reports, groups what is open by cause and names the next command.
 
-If drivers are built into the kernel image, as on most legacy ARM devices, follow [whole-kernel.md](references/whole-kernel.md) instead of phases 4 and 5. The compiler gate below applies to both.
+If drivers are built into the kernel image, as on most legacy ARM devices, follow [whole-kernel.md](references/whole-kernel.md) instead of phases 4 and 5. For an ARM64 kernel image follow [arm64-kernel.md](references/arm64-kernel.md). The compiler gate below applies to all of them.
 
 Do them in order. Each gate exists because skipping it cost hours in the past.
 
@@ -74,6 +74,7 @@ For legacy Kbuild trees, use `native WORKSPACE --dtbs-only` to compile the selec
 - **Replay tests only where the code differs.** Emulating a rebuilt function that is already identical proves nothing new. Use them while a reconstructed function still differs, or as a specification for an upstream driver.
 - **Check once per batch.** `try` while iterating, one full `sweep` before a commit.
 - **No new per-module scripts.** Check `tool` first. If `kr.py` lacks something general, add it there with a test. One-off questions go in `scratch NAME`, with the result written down. Device facts belong in `device.toml`, recipes in `experiments/`.
+- **One series, no copies.** Record kernel trials with `tool patch_series` and select one with `--trial`. Do not clone the tree, copy `device.toml` or write a staging script per trial.
 - **No hand-written counts.** Point to `STATUS.md`. Every report states how many modules are still open.
 - **Commit** a batch of adopted modules or one shared fix at a time, only if the user asked for commits.
 - **Ask before** flashing, changing security settings, publishing, or sharing dumps.

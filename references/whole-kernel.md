@@ -1,5 +1,7 @@
 # Recovering a whole legacy ARM kernel
 
+For ARM64 see [arm64-kernel.md](arm64-kernel.md). Trials, memory guard and cleanup described there work for both.
+
 Use this when drivers are built into the kernel image. The order matters. Every step here was once done late or skipped, and that cost hours. Run `next` at the start, after each batch and after a context reset. It reads the reports and names the next command.
 
 ## 1. Compiler first
