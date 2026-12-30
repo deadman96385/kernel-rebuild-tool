@@ -16,7 +16,7 @@ def align(n, boundary):
     return (n + boundary - 1) & -boundary
 
 
-def tokens(data):
+def tokens(data, boundaries=(16, 8, 4)):
     # scripts/kallsyms.c reserves symbols already used as single-byte tokens.
     digits = b"".join(bytes((c, 0)) for c in b"0123456789")
     for match in re.finditer(digits, data):
@@ -38,28 +38,29 @@ def tokens(data):
         if len(table) != 256:
             continue
         index = struct.pack("<256H", *offsets)
-        for boundary in (16, 8, 4):
+        for boundary in boundaries:
             if start % boundary == 0 and data.startswith(index, align(pos, boundary)):
                 yield start, table, boundary
 
 
-def layouts(data, start, boundary):
+def layouts(data, start, boundary, width=4):
     # The marker array gives the symbol count to within one group of 256.
+    fmt = "Q" if width == 8 else "I"
     stop = start
-    while stop >= start-boundary+4 and not any(data[stop-4:stop]):
-        stop -= 4
-    first = stop-4
-    while first >= 4 and any(data[first:first+4]) and stop-first <= 65536:
-        first -= 4
-    if first < 4 or first % boundary or stop-first < 8 or stop-first > 65536:
+    while stop >= start-boundary+width and not any(data[stop-width:stop]):
+        stop -= width
+    first = stop-width
+    while first >= width and any(data[first:first+width]) and stop-first <= 65536:
+        first -= width
+    if first < width or first % boundary or stop-first < 2*width or stop-first > 65536:
         return
-    markers = struct.unpack_from(f"<{(stop-first)//4}I", data, first)
+    markers = struct.unpack_from(f"<{(stop-first)//width}{fmt}", data, first)
     if markers[0] or any(a >= b for a, b in zip(markers, markers[1:])):
         return
     # Last group has at most 256 records, each with a one-byte length.
     limit = first-markers[-1]
     for names in range(align(max(2*boundary, limit-65536-boundary), boundary), limit, boundary):
-        n, = struct.unpack_from("<I", data, names-boundary)
+        n, = struct.unpack_from("<"+fmt, data, names-boundary)
         if (n+255)//256 != len(markers) or n*4 > names-2*boundary:
             continue
         pos = names
@@ -99,9 +100,27 @@ def text_only_origin(data, addresses, labels, names, tokens, index):
     return valid[0] if len(valid) == 1 else None
 
 
+def relative_arm64_base(data, pos):
+    """Read an absolute base or resolve the one RELA entry for this field."""
+    value, = struct.unpack_from("<Q", data, pos)
+    if value:
+        return value
+    # R_AARCH64_RELATIVE entries encode (base+pos, 1027, base).
+    matches = set()
+    for m in re.finditer(struct.pack("<Q", 1027), data):
+        i = m.start()
+        if i < 8 or i % 8 or i+16 > len(data):
+            continue
+        target, _, addend = struct.unpack_from("<QQQ", data, i-8)
+        if addend and target == addend+pos:
+            matches.add(addend)
+    return matches.pop() if len(matches) == 1 else None
+
+
 def symbol_table(data):
-    for start, table, boundary in tokens(data):
-        for n, names in layouts(data, start, boundary):
+    arm64 = data[56:60] == b"ARM\x64"
+    for start, table, boundary in tokens(data, (256, 16, 8) if arm64 else (16, 8, 4)):
+        for n, names in layouts(data, start, boundary, 8 if arm64 else 4):
             pos, labels = names, []
             for _ in range(n):
                 length = data[pos]
@@ -112,12 +131,21 @@ def symbol_table(data):
                 pos += length+1
             if len(labels) != n:
                 continue
-            for relative in (True, False):
+            for relative in ((True,) if arm64 else (True, False)):
                 end = names-boundary*(2 if relative else 1)
                 base = struct.unpack_from("<I", data, end)[0] if relative else 0
                 offsets = struct.unpack_from(f"<{n}I", data, end-align(n*4, boundary))
                 if any(a > b for a, b in zip(offsets, offsets[1:])):
                     continue
+                if arm64:
+                    # Classic base-relative ARM64 only. Require anchors from the decoded image.
+                    # The linker omits its own kallsyms tables from the symbol list.
+                    text = [off for label, off in zip(labels, offsets) if label in ("T_text", "t_text")]
+                    if text != [0] or not any(label[1:] == "linux_banner" for label in labels):
+                        continue
+                    base = relative_arm64_base(data, end)
+                    if base is None or base % 4096 or base + offsets[-1] >= 1 << 64:
+                        continue
                 addresses = [base+off for off in offsets]
                 anchors = {label[1:]: addr for label, addr in zip(labels, addresses)
                            if label[1:] in ("_text", "linux_banner", "kallsyms_names", "kallsyms_token_table")}
@@ -193,13 +221,17 @@ def leads(dev, symbols, donors):
 
 
 def inventory(dev, trial=None, patterns=None, report="builtins", donors=()):
-    if dev.arch != "arm" or not dev.stock_kernel:
-        raise ConfigError("builtins needs base.arch = arm and stock.kernel")
+    if dev.arch not in ("arm", "arm64") or not dev.stock_kernel:
+        raise ConfigError("builtins needs ARM or ARM64 and stock.kernel")
     reference = stock.kernel_bytes(dev.stock_kernel)
+    if dev.arch == "arm64" and reference[56:60] != b"ARM\x64":
+        raise ConfigError("expected stock ARM64 Image")
     old = text_spans(reference, patterns)
     if not old:
         raise ConfigError("no matching stock text symbols")
     candidate = stock.kernel_bytes(trial) if trial else None
+    if trial and dev.arch == "arm64" and candidate[56:60] != b"ARM\x64":
+        raise ConfigError("expected trial ARM64 Image")
     new = text_spans(candidate, patterns) if trial else {}
     refs = leads(dev, old.keys() | new.keys(), donors) if donors else {}
     rows = []
