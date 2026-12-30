@@ -136,7 +136,7 @@ class Report(unittest.TestCase):
         a, b = kernel(), kernel(shift=0x40, bit=6)
         with TemporaryDirectory() as folder, mock.patch.object(kernel_image, "pair", return_value=(a, b)):
             dev = SimpleNamespace(arch="arm64", stock_config=None, stock_kernel=None, reports=Path(folder), out=Path("/out"))
-            parts = [list(functions(a, b)), "", "", (list(objects(a, b)), list(moves(a, b)), Counter(data=5)), (None, "")]
+            parts = [list(functions(a, b)), "", ("", None), (list(objects(a, b)), list(moves(a, b)), Counter(data=5)), (None, "")]
             result, data, moved = kernel_report.summarize(dev, parts, dict(image="old", open={"helper": "size"}))
             self.assertEqual((result["open"], result["gained"], result["lost"]), ({"caller": "different"}, ["helper"], ["caller"]))
             text = "\n".join(kernel_report.lines(result, data, moved))

@@ -162,13 +162,15 @@ def _exports(dev):
 
 
 def _tables(dev):
-    text = ""
+    text, warnings = "", None
     for function in (kernel_drift.report, kernel_debug.report, kernel_bugs.report):
         try:
-            text += quiet(function, dev)[1]
+            value, printed = quiet(function, dev)
+            text += printed
+            warnings = value if function is kernel_bugs.report else warnings
         except ConfigError as error:
             text += f"{function.__module__.split('.')[-1]} not available: {error}\n"
-    return text
+    return text, warnings
 
 
 def _calls(dev):
@@ -215,7 +217,7 @@ def objects(dev, owner, names):
 
 
 def summarize(dev, parts, previous=None, search=()):
-    rows, calls, tables, (data, moved, tally), (exports, export_text) = parts
+    rows, calls, (tables, warnings), (data, moved, tally), (exports, export_text) = parts
     a, b = kernel_image.pair(dev)
     owner = objects(dev, sources(a), [row["symbol"] for row, _ in rows])
     found = {}
@@ -261,7 +263,7 @@ def summarize(dev, parts, previous=None, search=()):
                   explained=sum(r["status"] == "size" and any(p and not p.startswith("code ") for p in (r.get("only_stock"), r.get("only_built")))
                                 for r in functions),
                   files=[dict(file=f, **c) for f, c in sorted(files.items(), key=lambda i: (-sum(i[1].values()), i[0]))],
-                  open=states, settings=config, symbols=symbols, groups=groups,
+                  open=states, warnings=warnings, settings=config, symbols=symbols, groups=groups,
                   note=arm(dev)[1] if dev.arch == "arm" else "")
     if previous:
         gained, lost = change(previous["open"], states)
@@ -287,6 +289,9 @@ def lines(result, data, moved, limit=12):
            f"{result['data']['line']:,} debug records only have another line number. "
            f"Exports equal: {result['exports_equal'] if result['exports_equal'] is not None else 'not checked'}. "
            f"Whole image identical: {result['identical']}.")
+    if w := result["warnings"]:
+        yield (f"Warnings: {w['paired']:,} of {w['stock']:,} BUG and WARN records paired by function and place, the build has {w['trial']:,}. "
+               + ("Differences: "+", ".join(f"{k} {n:,}" for k, n in w["reasons"].most_common()) if w["reasons"] else "All are equal")+".")
     if result["note"]:
         yield result["note"]
     for cause, names in sorted(result["groups"].items(), key=lambda g: -len(g[1])):
