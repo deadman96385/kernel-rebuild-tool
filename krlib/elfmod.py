@@ -6,6 +6,7 @@ that), so an unknown section must show up as a difference first.
 """
 from bisect import bisect_left
 from collections import Counter, defaultdict
+import difflib
 from pathlib import Path
 import re
 import struct
@@ -74,7 +75,7 @@ class Module:
     def __init__(self, path, *, named_arm_calls=False):
         self.named_arm_calls = named_arm_calls
         self.path = Path(path)
-        self.sections, self.functions = {}, defaultdict(list)
+        self.sections, self.functions, self.objects = {}, defaultdict(list), defaultdict(list)
         self.imports, self.exports, self.export_info = set(), {}, {}
         self.versions, self.info, self.problems = {}, Counter(), []
         self.legacy_name = None
@@ -114,6 +115,8 @@ class Module:
             if info & 15 == 2 and size and sec:
                 # Bit 0 marks Thumb on ARM and is not part of the address.
                 self.functions[sec, name].append((value & ~1 if not wide else value, size))
+            elif info & 15 == 1 and size and sec and name:
+                self.objects[sec, name].append((value, size))
             if shndx == 0 and info >> 4 == 1 and name:
                 self.imports.add(name)
             if name.startswith("__crc_"):
@@ -247,6 +250,27 @@ class Module:
             out[sec, name] = buf[start:start+size], relative
         return out
 
+    def data_bodies(self):
+        """(section, object_name) -> (bytes, relative references) for non-text data symbols."""
+        index = {}
+        for k, (buf, refs) in self.sections.items():
+            order = sorted(refs, key=lambda x: x[0] if isinstance(x[0], int) else -1)
+            int_order = [(p, kind) for p, kind in order if isinstance(p, int)]
+            index[k] = buf, refs, int_order, [p for p, _ in int_order]
+        out = {}
+        for (sec, name), spans in self.objects.items():
+            if len(spans) != 1 or sec not in index:
+                continue
+            buf, refs, order, places = index[sec]
+            start, size = spans[0]
+            if not buf:
+                out[sec, name] = (size, {})
+                continue
+            part = order[bisect_left(places, start):bisect_left(places, start+size)]
+            relative = {(p-start, k): refs[p, k] for p, k in part}
+            out[sec, name] = buf[start:start+size], relative
+        return out
+
 
 def delta(a, b):
     return sorted(k for k in a.keys() | b.keys() if a.get(k) != b.get(k))
@@ -256,19 +280,42 @@ def delta(a, b):
 LOCAL_INFO = ("vermagic", "scmversion", "built_with", "intree", "sig_id", "signer", "sig_key", "sig_hashalgo")
 
 
-def immediate_only(a, b):
-    """Classify equal-length AArch64 bodies whose words differ only in constants."""
+def _arm_imm_value(w):
+    """Decode the immediate value of an A32 MOVW or rotated MOV immediate instruction."""
+    if (w & 0x0ff00000) == 0x03000000:                     # movw
+        return ((w >> 4) & 0xf000) | (w & 0xfff)
+    if (w & 0x0fe00000) == 0x03a00000:                     # mov #imm (rotated 8-bit)
+        rot = ((w >> 8) & 0xf) * 2
+        val = w & 0xff
+        return ((val >> rot) | (val << (32 - rot))) & 0xffffffff if rot else val
+    return None
+
+
+def immediate_only(a, b, machine="EM_AARCH64"):
+    """Classify equal-length AArch64 or A32 bodies whose words differ only in constants."""
     if len(a) != len(b) or len(a) % 4:
         return None
+    if machine == "EM_ARM":
+        patterns = (
+            ("mov", 0x0ff00000, 0x03000000, 0x000f0fff),   # movw
+            ("mov", 0x0fe00000, 0x03a00000, 0x00000fff),   # mov #imm
+            ("addsub", 0x0f600000, 0x02400000, 0x00000fff),  # add/sub #imm
+            ("ldst", 0x0c000000, 0x04000000, 0x00000fff),  # ldr/str #imm12
+            ("ldst", 0x0e400090, 0x00400090, 0x00000f0f),  # ldrh/strh/ldrsb/ldrsh #imm8
+        )
+    else:
+        patterns = (
+            ("mov", 0x1f800000, 0x12800000, 0x1fffe0),
+            ("addsub", 0x1f800000, 0x11000000, 0x3ffc00),
+            ("ldst", 0x3b000000, 0x39000000, 0x3ffc00),
+            ("ldst", 0x3b200000, 0x38000000, 0x1ff000),
+            ("ldst", 0x3a000000, 0x28000000, 0x3f8000),
+        )
     kinds = set()
     for (x,), (y,) in zip(struct.iter_unpack("<I", a), struct.iter_unpack("<I", b)):
         if x == y:
             continue
-        for kind, mask, want, field in (("mov", 0x1f800000, 0x12800000, 0x1fffe0),
-                                        ("addsub", 0x1f800000, 0x11000000, 0x3ffc00),
-                                        ("ldst", 0x3b000000, 0x39000000, 0x3ffc00),
-                                        ("ldst", 0x3b200000, 0x38000000, 0x1ff000),
-                                        ("ldst", 0x3a000000, 0x28000000, 0x3f8000)):
+        for kind, mask, want, field in patterns:
             if x & mask == want == y & mask and x & ~field == y & ~field:
                 kinds.add(kind)
                 break
@@ -290,11 +337,20 @@ def warning_text_only(a, b):
         k[0] % 12 == 4 and all(t[0] == "string" for t in a[1][k]+b[1][k]) for k in delta(a[1], b[1]))
 
 
-def moved_constants(name, a, b):
+def moved_constants(name, a, b, machine="EM_AARCH64"):
     """Constants that differ if nothing else in this code section does, else None."""
-    if not a or not b or a[1] != b[1] or immediate_only(a[0], b[0]) != {"mov"}:
+    if not a or not b or a[1] != b[1] or immediate_only(a[0], b[0], machine) != {"mov"}:
         return None
     pairs = zip(struct.iter_unpack("<I", a[0]), struct.iter_unpack("<I", b[0]))
+    if machine == "EM_ARM":
+        out = []
+        for i, ((x,), (y,)) in enumerate(pairs):
+            if x != y:
+                vx, vy = _arm_imm_value(x), _arm_imm_value(y)
+                if vx is None or vy is None:
+                    return None
+                out.append(f"{name}+{4*i:#x} {vx}->{vy}")
+        return out
     return [f"{name}+{4*i:#x} {x >> 5 & 0xffff}->{y >> 5 & 0xffff}" for i, ((x,), (y,)) in enumerate(pairs) if x != y]
 
 
@@ -311,7 +367,7 @@ def debug_text(old, new, differing, abi, meta):
         a, b = old.sections.get(name), new.sections.get(name)
         if name == "__bug_table" and warning_text_only(a, b):
             found.append("warning text")
-        elif old.machine == "EM_AARCH64" and "text" in name and (moved := moved_constants(name, a, b)):
+        elif old.machine in ("EM_AARCH64", "EM_ARM") and "text" in name and (moved := moved_constants(name, a, b, old.machine)):
             found += moved
         else:
             return ""
@@ -376,8 +432,23 @@ def compare(stock, trial):
                 continue
             functions.append(dict(section=key[0], function=key[1], reason=why,
                                   stock=len(x[0]) if x else "", trial=len(y[0]) if y else "",
-                                  imm=sorted(immediate_only(x[0], y[0]) or ()) if why == "bytes" and
-                                  old.machine == "EM_AARCH64" else []))
+                                  imm=sorted(immediate_only(x[0], y[0], old.machine) or ()) if why == "bytes" and
+                                  old.machine in ("EM_AARCH64", "EM_ARM") else []))
+    data_rows = []
+    if diffs:
+        da, db = old.data_bodies(), new.data_bodies()
+        diff_set = set(differing)
+        for key in sorted(da.keys() | db.keys()):
+            if key[0] not in diff_set:
+                continue
+            x, y = da.get(key), db.get(key)
+            if x == y:
+                continue
+            sz = lambda v: v[0] if isinstance(v[0], int) else len(v[0])
+            why = ("trial-only" if key not in da else "stock-only" if key not in db
+                   else "bytes" if x[0] != y[0] else "refs")
+            data_rows.append(dict(section=key[0], symbol=key[1], reason=why,
+                                  stock=sz(x) if x else "", trial=sz(y) if y else ""))
     row["changed"] = sum(f["reason"] != "refs" for f in functions)
     warn = len(diffs) == 1 and diffs[0].startswith("__bug_table") and warning_text_only(
         old.sections.get("__bug_table"), new.sections.get("__bug_table"))
@@ -387,8 +458,58 @@ def compare(stock, trial):
     row["detail"] = " | ".join(diffs + abi + (["modinfo "+",".join(meta)] if meta else []))[:400]
     row["hint"] = hint(old, new, row, functions, lost, extra, exports, versions, meta)
     row["function_rows"] = functions
+    row["data_rows"] = data_rows
     row["lost_imports"] = lost
     return row
+
+
+def _format_ref(targets):
+    parts = []
+    for t in targets:
+        if t[0] == "external":
+            parts.append(f"{t[1]}{t[2]:+d}" if t[2] else t[1])
+        elif t[0] == "string":
+            s = t[1].decode("utf-8", "replace")
+            parts.append(repr(s[:60]))
+        elif t[0] == "module":
+            parts.append(f"__this_module+{t[2]:#x}" if isinstance(t[2], int) else f"__this_module:{t[1]}")
+        else:
+            parts.append(f"{t[0]}+{t[2]:#x}" if isinstance(t[2], int) else f"{t[0]}:{t[2]}")
+    return ", ".join(parts)
+
+
+def diff_function(stock_path, trial_path, func_name):
+    """Return a relocation-annotated unified disassembly diff for one function across two .ko files."""
+    try:
+        import capstone
+    except ImportError as exc:
+        raise RuntimeError("capstone is required for --show disassembly diffs") from exc
+    old, new = Module(stock_path), Module(trial_path)
+    if old.machine != new.machine:
+        raise ValueError(f"architecture mismatch: {old.machine} vs {new.machine}")
+    cs = capstone.Cs(capstone.CS_ARCH_ARM64 if old.machine == "EM_AARCH64" else capstone.CS_ARCH_ARM,
+                     capstone.CS_MODE_ARM)
+    cs.skipdata = True
+
+    def disasm(mod):
+        bodies = mod.bodies()
+        matches = [(k, v) for k, v in bodies.items() if k[1] == func_name and v is not None]
+        if not matches:
+            return []
+        (_, _), (code, refs) = matches[0]
+        by_off = defaultdict(list)
+        for (off, _), targets in refs.items():
+            by_off[off].append(_format_ref(targets))
+        lines = []
+        for ins in cs.disasm(code, 0):
+            ann = f"  ; {' | '.join(by_off[ins.address])}" if ins.address in by_off else ""
+            lines.append(f"{ins.address:04x}: {ins.mnemonic:<8} {ins.op_str}{ann}".rstrip())
+        return lines
+
+    a, b = disasm(old), disasm(new)
+    if not a and not b:
+        raise ValueError(f"function {func_name!r} not found in either module")
+    return "\n".join(difflib.unified_diff(a, b, fromfile=f"stock:{func_name}", tofile=f"trial:{func_name}", lineterm=""))
 
 
 def hint(old, new, row, functions, lost, extra, exports, versions, meta):
