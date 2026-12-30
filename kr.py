@@ -412,7 +412,9 @@ def cmd_edit(dev, args):
         c = choices[0]
         donor = dev.donor(c["donor"])
         found, header = recipes.discover(dev, donor, {stem})
-        r = next(r for r in found if r.directory == c["directory"] and " ".join(r.sources) == c["sources"])
+        r = next((r for r in found if r.directory == c["directory"] and " ".join(r.sources) == c["sources"]), None)
+        if r is None:
+            raise ConfigError(f"stale sweep entry for {stem} in {donor.name}: recipe no longer matches. Re-run sweep")
         r.flags += c["repairs"].split()                   # options the sweep derived for this candidate
         tmp = dev.work/"seed"/stem
         shutil.rmtree(tmp, ignore_errors=True)
@@ -506,11 +508,20 @@ def cmd_scratch(dev, args):
 GATED = {"sweep": "module", "recover": "kernel", "recover-unit": "kernel", "recover-adc": "kernel",
          "recover-policy": "kernel", "source-trial": "kernel", "calibrate-arm": "kernel", "link-trial": "kernel",
          "probe-module": "kernel"}
+GATED_TOOLS = {"source_versions": "kernel", "patch_series": "kernel"}
 
 
 def gate(dev, args):
     """Stop work whose result depends on the compiler. Replays and narrow sweeps stay available."""
     scope = GATED.get(args.command)
+    if args.command == "tool" and getattr(args, "name", None):
+        from krlib import toolbox
+        raw_name = args.name.replace("-", "_")
+        tool_name = toolbox.FORMER.get(raw_name, raw_name)
+        tool_args = list(getattr(args, "args", None) or ())
+        if tool_name in GATED_TOOLS and not ({"-h", "--help", "--check"} & set(tool_args)):
+            if tool_name != "patch_series" or (tool_args and tool_args[0] == "build"):
+                scope = GATED_TOOLS[tool_name]
     if not scope or getattr(args, "check", False) or getattr(args, "only", None):
         return
     using = None
@@ -519,7 +530,8 @@ def gate(dev, args):
         stage = dev.raw.get("linked_trial", {}).get("compiler_stages", {}).get(args.run)
         spec = dev.raw.get("compiler_benchmark", {}).get(stage)
         using = toolchain.parse(spec["banner"]) if spec else toolchain.of_command(linked.settings(dev, args.run)[2])
-    toolchain.require(dev, args.command, scope, using)
+    label = f"tool {args.name}" if args.command == "tool" else args.command
+    toolchain.require(dev, label, scope, using)
 
 
 def cmd_compiler_trial(dev, args):
@@ -536,7 +548,12 @@ def cmd_compiler_trial(dev, args):
     print(f"{'exact':>7} {'size':>7} {'base':>7}  compiler")
     for row in toolchain.ranking(dev):
         t, name = row["total"], toolchain.Compiler(**row["identity"]) if row["identity"] else None
-        print(f"{t['exact']/t['functions']:7.1%} {t['same_size']/t['functions']:7.1%} {t['base_same_size']/t['functions']:7.1%}  "
+        denom = t["functions"]
+        if denom:
+            stats = f"{t['exact']/denom:7.1%} {t['same_size']/denom:7.1%} {t['base_same_size']/denom:7.1%}"
+        else:
+            stats = f"{'n/a':>7} {'n/a':>7} {'n/a':>7}"
+        print(f"{stats}  "
               f"{name.label() if name else 'unknown'}{'  = stock' if toolchain.same(want, name) else ''}  {row['compiler']}")
 
 
@@ -616,6 +633,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("-d", "--device", default="device.toml", help="device.toml path")
     p.add_argument("--trial", dest="series_trial", metavar="NAME", help="use this trial of `tool patch_series` as the base kernel")
+    p.add_argument("--traceback", action="store_true", help="show full Python tracebacks on errors")
     sub = p.add_subparsers(dest="command", required=True)
     sub.add_parser("import-ota").add_argument("archive", type=Path)
     s = sub.add_parser("capture-module-sources")
@@ -1031,9 +1049,13 @@ def main():
             write_status(dev)
         else:
             globals()["cmd_"+args.command](dev, args)
-    except (ConfigError, KeyError, ValueError, SyntaxError) as e:
+    except ConfigError as e:
+        if getattr(args, "traceback", False):
+            raise
         raise SystemExit(f"kr: {e}")
     except FileNotFoundError as e:
+        if getattr(args, "traceback", False):
+            raise
         raise SystemExit(f"kr: {e.filename} not found. Check the paths in device.toml, or run the earlier step that creates it")
 
 
