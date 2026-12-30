@@ -83,7 +83,7 @@ Preview with `assemble --dry-run`. After `assemble`, review and commit each proj
 | Kernel | Architecture | Local results |
 | --- | --- | --- |
 | [RM330 4.9.227-perf+](examples/rm330.toml) | ARM | Whole kernel. All 45,486 functions agree with stock. The image and all 22 modules equal stock except for build IDs, module signatures and debug data, in two clean builds. |
-| Essential GEM 4.14.170 | ARM64, Clang LTO and CFI | Whole kernel, in progress. 106,864 of 107,112 compared functions agreed in trial 83. |
+| Essential GEM 4.14.170 | ARM64, Clang LTO and CFI | Whole kernel, in progress. 106,895 of 107,112 compared functions agreed in trial 83. |
 | [Linux 4.18](examples/linux-4.18.toml) | ARM and ARM64 | MT6580 and MT8173 DTBs reproduced across two clean builds each. |
 | [MID7021 4.19.191](examples/mid7021.toml) | ARM | Built `zImage`, the MT6765 tree, and eight of ten vendor modules. One module matched. `fpsgo` and `hcnstub` remain missing. |
 | [SN515AR 6.12.38](examples/sn515ar.toml) | ARM64 | Android 16 Kleaf build covered all 502 stock module names. Of 518 packaged copies, 447 matched, 57 differed in metadata, nine in ABI, and five in code or data. |

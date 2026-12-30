@@ -150,6 +150,9 @@ class Flow:
         while not (before := self.solve(starts, recover)):
             pass
         order, ends = self.order, self.ends
+        for at, guard in self.sparse.items():
+            if not self.guarded(at, *guard):
+                self.tables[at] = ()
         self.uses, self.lows = defaultdict(set), {}
         for block, state in before.items():
             self.walk(block, ends[block], dict(state), record=True)
@@ -184,6 +187,7 @@ class Flow:
         order = self.order = sorted(starts)
         ends = self.ends = dict(zip(order, order[1:]+[len(self.words)]))
         before, self.formed, self.tables, todo = {0: {}}, {}, {}, [0]
+        self.sparse = {}
         while todo:
             block = todo.pop()
             state = self.walk(block, ends[block], dict(before[block]))
@@ -245,6 +249,66 @@ class Flow:
                     return reg, i
         return reg, None
 
+    def sparse_guard(self, block, load):
+        """A five-bit index with the interval [1,28] dispatched by straight code."""
+        if block == 0 or self.info[block-1][0] not in ("jump", "stop"):
+            return
+        ways = [i for i, target in self.targets.items() if target == block]
+        if len(ways) != 1:
+            return
+        branch = ways[0]
+        if branch < 2 or self.words[branch] & 0xff00001f != 0x54000002:  # b.hs to the table
+            return
+        sub, cmp = self.words[branch-2:branch]
+        index = self.words[load] >> 16 & 31
+        if (index == 31 or sub & 0xfffffc00 != 0x51000400 or sub >> 5 & 31 != index
+                or sub & 31 in (31, index) or cmp != 0x7100701f | (sub & 31) << 5):
+            return
+        if any(index in self.info[i][3] for i in range(block, load)):
+            return
+        return branch, index
+
+    def guarded(self, at, block, branch, index):
+        """Check the final graph, including edges discovered through other tables."""
+        incoming = defaultdict(set)
+        for i, info in enumerate(self.info):
+            if info[0] not in ("jump", "stop") and i+1 < len(self.words):
+                incoming[i+1].add(i)
+            if i in self.targets:
+                incoming[self.targets[i]].add(i)
+            for target in self.tables.get(i, ()):
+                incoming[target].add(i)
+        # A fault recovery is an unknown definition. It can also bypass a guard.
+        for target in self.recover.values():
+            incoming[target].add(-1)
+        if incoming[block] != {branch} or any(incoming[i] != {i-1}
+                for i in (*range(block+1, at+1), branch-1, branch)):
+            return False
+        # Follow every reaching definition of the actual index register. Loops
+        # can preserve a checked value, but paths starting at entry cannot.
+        work, seen, masked = [branch-2], set(), False
+        while work:
+            i = work.pop()
+            if i in seen:
+                continue
+            seen.add(i)
+            if i == 0 or not incoming[i]:
+                return False
+            for prev in incoming[i]:
+                if prev < 0:
+                    return False
+                if index in self.info[prev][3]:
+                    if self.words[prev] & 0xfffffc00 != 0x12001000:  # and wD,wN,#31
+                        return False
+                    masked = True
+                else:
+                    work.append(prev)
+        return masked
+
+    def labels(self, at):
+        """The index of each case in `tables`. A sparse switch skips the indices that never reach its table."""
+        return (0, 29, 30, 31) if at in self.sparse else range(len(self.tables.get(at, ())))
+
     def shape(self, at):
         """(instruction that forms the table address or None, case base, entry size, entries) of a switch, None for a tail call.
 
@@ -267,6 +331,9 @@ class Flow:
         if not size:
             return -1, 0, 1, 0
         case = base+signed((words[base] >> 29 & 3) | (words[base] >> 3 & 0x1ffffc), 21)//4
+        if (guard := self.sparse_guard(block, load)) is not None:
+            self.sparse[at] = (block, *guard)
+            return load, case, size, 32, self.labels(at)
         path = [*range(load-1, block-1, -1), *(range(limit-1, max(limit-40, -1), -1) if limit is not None else ())]
         check = next((k for k, i in enumerate(path) if limit is not None and i in range(limit) and i not in range(block, load)
                       and words[i] & 0x7fc0001f == 0x7100001f), None)
@@ -279,10 +346,13 @@ class Flow:
         check = path[check]
         return load, case, size, (words[check] >> 10 & 4095)+1
 
-    def cases(self, case, size, count, table):
+    def cases(self, case, size, count, table, labels=None):
         """Target of every case, or nothing when one falls outside the function."""
         raw = self.data[table:table+size*count] if table >= 0 else b""
-        found = tuple(case+int.from_bytes(raw[k:k+size], "little") for k in range(0, len(raw), size))
+        if len(raw) != size*count:
+            return ()
+        labels = range(count) if labels is None else labels
+        found = tuple(case+int.from_bytes(raw[k*size:(k+1)*size], "little") for k in labels)
         return found if len(raw) == size*count and all(0 <= t < len(self.words) for t in found) else ()
 
     def address(self, page, low):
@@ -292,14 +362,16 @@ class Flow:
 
     def switch(self, shape):
         """Case targets when exactly one table can reach this switch, or nothing."""
-        load, case, size, count = shape
+        load, case, size, count, *labels = shape
         if load < 0:
             return ()
         known = self.formed.get(load, SAVED)
-        if len(known) != 1 or OTHER in known:
+        if not known or OTHER in known:
             return ()
-        (page, low), = known
-        return self.cases(case, size, count, self.address(page, low))
+        tables = {self.address(page, low) for page, low in known}
+        if len(tables) != 1:
+            return ()
+        return self.cases(case, size, count, next(iter(tables)), *labels)
 
     def walk(self, start, end, state, record=False):
         """State after a block. It maps registers and stack slots to page loads, and omits all others."""

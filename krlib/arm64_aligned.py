@@ -113,9 +113,12 @@ def settle(a, b, x, y, size):
         open_["code without a known way in"] += 1
     for i, cases in f.tables.items():
         other = g.tables.get(i, ())
-        if cases and other and cases != other:
+        if cases and other and (i in f.sparse) != (i in g.sparse):
+            open_["different switch indices"] += 1
+        elif cases and other and cases != other:
             k = next((k for k, (s, t) in enumerate(zip(cases, other)) if s != t), min(len(cases), len(other)))
-            found.append((4*i, "switch", *(f"case {k}: {hex(4*c[k]) if k < len(c) else 'none'}" for c in (cases, other))))
+            index = max(f.labels(i), g.labels(i), key=len)[k]
+            found.append((4*i, "switch", *(f"case {index}: {hex(4*c[k]) if k < len(c) else 'none'}" for c in (cases, other))))
     if f.uses != g.uses or f.lows != g.lows:
         open_["addresses flow differently"] += 1
     lost = {k for flow in (f, g) for k, info in enumerate(flow.info) if info[0] == "page"
