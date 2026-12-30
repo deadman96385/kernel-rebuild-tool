@@ -1,13 +1,13 @@
 # Recovering a whole ARM64 kernel
 
-Use this for an ARM64 kernel with built-in drivers, above all one built with Clang LTO and CFI. The order comes from the Essential GEM 4.14 rebuild, where several steps were done late. Run `next` when unsure.
+Use this guide for ARM64 kernels with built-in drivers, especially those built with Clang LTO and CFI like the [Essential GEM kernel](#essential-gem-results). Run `next` when unsure.
 
 ## 1. Settle what changes every function
 
 | Check | Why it comes first |
 |---|---|
 | `doctor` shows no config drift and the stock compiler | Otherwise no comparison is reliable |
-| The final linker and the binutils that stock used | On the GEM, switching to Android's binutils cut unmatched symbols from 19,218 to 6,992. This was found late |
+| The final linker and the binutils that stock used | On the GEM, switching to Android's binutils cut unmatched symbols from 19,218 to 6,992 |
 | Debug level | `-g0` and `-gline-tables-only` link faster but changed some functions. `doctor` prints a note when the build uses less than stock |
 | `tool kernel_exports` | Missing exports show missing drivers and options |
 
@@ -121,3 +121,9 @@ An LTO link needs over 10 GB. Two at once stopped WSL on the GEM.
 - Unguarded builds are not seen by the lock, but the memory they use still counts.
 - `tool reclaim OUTPUT...` shows what finished outputs would free. Add `--apply` to remove their object files.
 - Set `work_mount` if `work` is on a separate disk. Commands then stop when it is not mounted.
+
+## Essential GEM results
+
+At checkpoint 125, the incremental build still differed from stock by 36 bytes in one audio function. A clean standalone build matched all 47,259,660 bytes of the stock `Image`. The kernel configuration and all 11,500 exports also matched.
+
+Both DTB entries, all three overlays and the WLAN module matched byte for byte. The other 30 modules matched after stripping debug data. A repeat comparison confirmed these results. The kernel has not been booted on hardware.
