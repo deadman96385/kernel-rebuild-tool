@@ -126,8 +126,11 @@ class Module:
                     "EXPORT_SYMBOL_GPL" if "_gpl" in sec else "EXPORT_SYMBOL")
             elif name.startswith("__kstrtabns_") and sec == "__ksymtab_strings":
                 buf = data(shndx)
-                self.export_info.setdefault(name.removeprefix("__kstrtabns_"), ["EXPORT_SYMBOL", ""])[1] = (
-                    buf[value:buf.index(0, value)].decode())
+                end = buf.find(0, value)
+                if 0 <= value < len(buf):
+                    raw_ns = buf[value:end] if end >= 0 else buf[value:]
+                    self.export_info.setdefault(name.removeprefix("__kstrtabns_"), ["EXPORT_SYMBOL", ""])[1] = (
+                        raw_ns.decode("utf-8", "replace"))
         for name in self.export_info:
             self.exports.setdefault(name, 0)             # CONFIG_MODVERSIONS=n
 
@@ -146,7 +149,8 @@ class Module:
             if dest.startswith(".rodata.str"):
                 buf = data(shndx)
                 if 0 <= at < len(buf):
-                    return "string", buf[at:buf.index(0, at)]
+                    end = buf.find(0, at)
+                    return "string", buf[at:end] if end >= 0 else buf[at:]
             # Old and split ELF files can hold several same-name sections.
             which = named[dest].index(shndx) if len(named[dest]) > 1 else 0
             return dest, which, at
@@ -209,10 +213,10 @@ class Module:
         if named["__version_ext_names"] and named["__version_ext_crcs"]:
             n = data(named["__version_ext_names"][0]).rstrip(b"\0").split(b"\0")
             c = struct.iter_unpack("<I", data(named["__version_ext_crcs"][0]))
-            self.versions = {k.decode(): v for k, (v,) in zip(n, c)}
+            self.versions = {k.decode("utf-8", "replace"): v for k, (v,) in zip(n, c)}
         elif named["__versions"]:
             fmt = "<Q56s" if wide else "<I60s"
-            self.versions = {n.rstrip(b"\0").decode(): c & 0xffffffff
+            self.versions = {n.rstrip(b"\0").decode("utf-8", "replace"): c & 0xffffffff
                              for c, n in struct.iter_unpack(fmt, data(named["__versions"][0]))}
 
     def field(self, key):

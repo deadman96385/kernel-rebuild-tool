@@ -60,9 +60,18 @@ class Device:
         if not self.file.is_file():
             raise ConfigError(f"{self.file} not found. Start from device.example.toml")
         self.root = self.file.parent
-        self.raw = self.parse(self.file.read_text(encoding="utf-8"))
-        self.name = self.raw["name"]
-        self.work = Path(os.path.expanduser(self.raw["work"]))
+        try:
+            self.raw = self.parse(self.file.read_text(encoding="utf-8"))
+        except (ValueError, SyntaxError) as exc:
+            raise ConfigError(f"{self.file}: invalid TOML ({exc})") from exc
+        try:
+            self.name = self.raw["name"]
+            self.work = Path(os.path.expanduser(self.raw["work"]))
+            stock, base = self.raw["stock"], self.raw["base"]
+            stock_modules = stock["modules"]
+            base_src, base_out, base_arch = base["src"], base["out"], base["arch"]
+        except KeyError as exc:
+            raise ConfigError(f"{self.file}: missing required key {exc}") from exc
         if not self.work.is_absolute():
             self.work = self.root/self.work
         if mount := self.raw.get("work_mount"):
@@ -71,23 +80,28 @@ class Device:
                 raise ConfigError(f"work must be on the mounted filesystem {mount}, check findmnt")
         if re.search(r"\s", str(self.work)):
             raise ConfigError("work: Kbuild cannot use a path containing spaces")
-        stock, base = self.raw["stock"], self.raw["base"]
-        self.stock = self.expand_path(stock["modules"])
+        self.stock = self.expand_path(stock_modules)
         self.partitions = stock.get("partitions", [])
         self.ignore = {norm(s) for s in stock.get("base_modules", [])}
         self.stock_kernel = self.optional(stock.get("kernel"))
         self.stock_config = self.optional(stock.get("config"))
         self.stock_loaded = self.optional(stock.get("loaded"))
         self.stock_dtb = self.optional(stock.get("dtb"))
-        self.base = self.expand_path(base["src"])
-        self.out = self.expand_path(base["out"])
+        self.base = self.expand_path(base_src)
+        self.out = self.expand_path(base_out)
+        for label, p in (("base.src", self.base), ("base.out", self.out)):
+            if re.search(r"\s", str(p)):
+                raise ConfigError(f"{label}: Kbuild cannot use a path containing spaces")
         self.base_rev = base.get("rev")
-        self.arch = base["arch"]
+        self.arch = base_arch
         self.vars = self.raw.get("vars", {})
         self.build = self.raw.get("build", {})
         self.donors = [Donor(self, d) for d in self.raw.get("donor", [])]
         from .workspace import projects
         self.donors.extend(Donor(self, d) for d in projects(self))
+        for d in self.donors:
+            if re.search(r"\s", str(d.path)):
+                raise ConfigError(f"donor {d.name}: Kbuild cannot use a path containing spaces")
         if len({d.name for d in self.donors}) != len(self.donors):
             raise ConfigError("donor names must be unique across workspaces")
         mounts = [(d.workspace, d.mount) for d in self.donors if d.workspace]
@@ -134,7 +148,7 @@ class Device:
         env = dict(os.environ)
         env.update({k: self.expand(str(v)) for k, v in self.build.get("env", {}).items()})
         extra = [str(self.expand_path(p)) for p in self.build.get("path", [])]
-        env["PATH"] = os.pathsep.join(extra + [env["PATH"]])
+        env["PATH"] = os.pathsep.join(extra + ([env["PATH"]] if env.get("PATH") else []))
         return env
 
     def make(self, *args):

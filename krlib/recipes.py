@@ -147,11 +147,11 @@ class Starlark:
 
 def enabled_configs(dev, donor):
     """Base settings stay authoritative. Donor defaults only fill unset names."""
-    text = (dev.out/"include/generated/autoconf.h").read_text()
+    text = (dev.out/"include/generated/autoconf.h").read_text(encoding="utf-8", errors="replace")
     on = {k.removesuffix("_MODULE") for k in re.findall(r"^#define (CONFIG_\w+) ", text, re.M)}
     lines, made = [], {}
     for rel in donor.defconfig:
-        for line in (donor.path/rel).read_text().splitlines():
+        for line in (donor.path/rel).read_text(encoding="utf-8", errors="replace").splitlines():
             m = re.fullmatch(r'(CONFIG_\w+)=([ym]|-?\d+|0x[\da-fA-F]+|".*")', line.strip())
             if m and m[1] not in on:
                 on.add(m[1])

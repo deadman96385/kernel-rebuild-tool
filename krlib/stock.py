@@ -95,9 +95,10 @@ def inventory(dev):
         name = (mod.field("name") or [norm(path.stem)])[0]
         part = rel.parts[0] if len(rel.parts) > 1 else "."
         target = (not dev.partitions or part in dev.partitions) and norm(name) not in dev.ignore
-        parsed[str(rel)] = mod
+        rel_posix = rel.as_posix()
+        parsed[rel_posix] = mod
         stem = mod.legacy_name if mod.legacy_name and norm(path.stem) != norm(name) else path.stem
-        rows.append(dict(file=rel.as_posix(), stem=stem, name=name, partition=part, target=int(target),
+        rows.append(dict(file=rel_posix, stem=stem, name=name, partition=part, target=int(target),
                          loaded=int(norm(name) in loaded), sha256=digest,
                          depends=",".join(mod.field("depends")), srcversion=",".join(mod.field("srcversion")),
                          vermagic=(mod.field("vermagic") or [""])[0],
