@@ -51,7 +51,7 @@ Run `python3 kr.py -d DEVICE.toml COMMAND`. Append `--help` to any command for o
 | `compiler-trial` | Measure candidate compilers on a small sample. Broad commands stop until the [compiler](references/compiler.md) matches stock. |
 | `profile-corpus`, `explain-drift` | Count proven functions in the [whole kernel](references/whole-kernel.md) and find causes shared by several functions. |
 | `tool arm64_report` | List what is open in a linked [ARM64 kernel](references/arm64-kernel.md) by shared cause and source file. |
-| `tool arm64_versions` | Try every version of a C file from Git histories and rank them by what they explain. No kernel link. |
+| `tool arm64_versions` | Try every version of a C file from Git histories and rank them by what they explain. `--open` does it for every open file. No kernel link. |
 | `tool patch_series`, `--trial NAME` | Keep kernel trials as patches in one source tree and build them incrementally with a memory guard. |
 | `tool reclaim` | Show or remove the object files of finished outputs. |
 | `tool [NAME]` | List or run every specialised check. |

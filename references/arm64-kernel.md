@@ -83,6 +83,15 @@ Only `tool image_diff` decides whether the kernel equals stock.
 tool arm64_versions drivers/scsi/ufs/ufshcd.c --repo reference/caf-history.git@--all --repo reference/r3-stable.git@--all
 ```
 
+To judge every open file of the last `arm64_report` at once:
+
+```
+tool arm64_versions --open --repo reference/caf-history.git@--all --limit 12
+tool arm64_versions --open drivers/usb --repo trials/NEXT
+```
+
+The second form checks patches that are written but not linked yet. The results go to `arm64-versions.tsv`, one row for each open function.
+
 This builds each distinct version of the file with the recorded command and ranks them. There is no kernel link, so a file takes 5 to 30 seconds. Nothing is written to the source, the output or the Git repositories, and nothing is downloaded.
 
 A file built alone never equals an LTO kernel, because the full link also inlines code of other files. Do not compare it with stock directly. The tool compares changes: does going from the current file to a version change a function as going from the built kernel to stock does?
@@ -96,7 +105,9 @@ A file built alone never equals an LTO kernel, because the full link also inline
 | `gone` | The version has no such function, or it is inlined |
 
 - `Not explained` names helpers that come from other files. Try those files next.
-- Versions that need other headers fail to build, or are built with the headers beside them. Neither rules a version out.
+- `[only NAME]` is our file with one function of that version, and `change 2 of 3` is one group of its edits. Stock can combine an old block with newer checks around it.
+- `line numbers` means that only the line numbers in log calls differ. One edit higher up in the file closes all of these functions, so look at the other open function of the file first. An edit with the right line count explains them all at once.
+- A version is built with our headers, then with the headers beside it, then also with those in `include/` that carry the name of the file or its folder. When all fail, `note` has the error. That does not rule the version out.
 - An unmatched version can be right when several commits are missing. Take the best one, build, and run it again.
 
 ## 5. Protect the machine

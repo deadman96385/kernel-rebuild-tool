@@ -11,16 +11,18 @@ import argparse
 from bisect import bisect_right
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
+import csv
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 
-from . import arm64_image, stock
+from . import arm64_image, file_versions, stock
 from .arm64_image import plain
 from .config import ConfigError, Device
-from .try_source import command
+from .file_versions import collect
 
 BITCODE = (b"BC\xc0\xde", b"\xde\xc0\x17\x0b")
 REGISTER = re.compile(r"\b([wxbhsdqv])(\d+|zr)\b")
@@ -117,72 +119,32 @@ def weight(change):
     return sum(map(abs, change.values()))
 
 
-# Donor clones may lack old files. Reading them must not download into them.
-READ_ONLY = {"GIT_NO_LAZY_FETCH": "1", "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "GIT_ALLOW_PROTOCOL": "none"}
-
-
-def git(repo, *args, text=True):
-    done = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, env={**os.environ, **READ_ONLY})
-    if done.returncode:
-        raise ConfigError(f"git {args[0]}: {done.stderr.decode(errors='replace').strip()[-300:]}")
-    return done.stdout.decode(errors="replace") if text else done.stdout
-
-
-def history(repo, revs, path, limit=40):
-    """Every distinct version of a file, newest first, as (label, blob, revision)."""
-    result, seen = [], set()
-    log = git(repo, "log", "--format=%H%x09%as%x09%s", *(revs or ["HEAD"]), "--", path)
-    for line in log.splitlines():
-        rev, date, title = line.split("\t", 2)
-        blob = subprocess.run(["git", "-C", str(repo), "rev-parse", "-q", "--verify", f"{rev}:{path}"],
-                              capture_output=True, text=True, env={**os.environ, **READ_ONLY}).stdout.strip()
-        if blob and blob not in seen:
-            seen.add(blob)
-            result.append((f"{rev[:12]} {date} {title[:70]}", blob, rev))
-            if len(result) == limit:
-                break
-    return result
-
-
-class Bench:
-    """Builds versions of one file in a private folder. The source and output trees are only read."""
+class Bench(file_versions.Bench):
+    """Compiles a file as in the kernel and also does the LTO step, for this file alone."""
 
     def __init__(self, dev, source, folder, linker=None):
-        self.out, self.source, self.folder = dev.out, source, Path(folder)
-        self.parts, self.env = command(dev.out, source), dict(dev.environment(), TMPDIR=str(folder))
-        self.home = next((p for p in ((dev.base/source).parent, (dev.out/source).parent) if p.is_dir()), None)
-        if self.home is None:
-            raise ConfigError(f"no folder for {source}")
+        super().__init__([dev.base], dev.out, source, dev.environment(), folder)
         flags = [str(dev.expand(f)) for f in dev.build.get("make", [])]
         self.linker = linker or next((f.split("=", 1)[1] for f in flags if f.startswith("LDGOLD=")), None)
         record = dev.out/".vmlinux.cmd"
         words = record.read_text().split() if record.is_file() else []
         self.options = [w for w in words if re.match(r"--(no-)?fix-cortex|-plugin-opt=", w)]
 
-    def build(self, label, text, headers=()):
-        """{function: tokens}, or the first errors as text."""
-        with tempfile.TemporaryDirectory(dir=self.folder) as place:
-            place = Path(place)
-            for name, blob in headers:
-                (place/name).write_bytes(blob)
-            file, obj = place/Path(self.source).name, place/"try.o"
-            # Keep __FILE__ and line numbers as in the kernel.
-            file.write_bytes(b'#line 1 "%s"\n' % self.parts[-1].encode()+text)
-            line = [*self.parts[:-1], f"-iquote{place}", f"-iquote{self.home}", str(file)]
-            line[line.index("-o")+1] = str(obj)
-            done = subprocess.run(line, cwd=self.out, env=self.env, capture_output=True, text=True, errors="replace")
-            if done.returncode or not obj.is_file():
-                return "; ".join(re.findall(r"error: (.*)", done.stderr)[:2]) or done.stderr.strip()[-200:]
-            if obj.read_bytes()[:4] in BITCODE:
-                if not self.linker:
-                    raise ConfigError("the object is LTO bitcode, name the gold linker with --linker")
-                bitcode, obj = obj, place/"linked.o"
-                done = subprocess.run([self.linker, "-EL", "-plugin", "LLVMgold.so", *self.options, "-maarch64_elf64_le_vec",
-                                       "-r", "-o", str(obj), str(bitcode)], cwd=place, env=self.env, capture_output=True,
-                                      text=True, errors="replace")
-                if done.returncode:
-                    return "link: "+done.stderr.strip()[-200:]
-            return isolated(obj)
+    def read(self, obj):
+        """{function: tokens}, or an error as text."""
+        if obj.read_bytes()[:4] in BITCODE:
+            if not self.linker:
+                raise ConfigError("the object is LTO bitcode, name the gold linker with --linker")
+            bitcode, obj = obj, obj.with_name("linked.o")
+            done = subprocess.run([self.linker, "-EL", "-plugin", "LLVMgold.so", *self.options, "-maarch64_elf64_le_vec",
+                                   "-r", "-o", str(obj), str(bitcode)], cwd=obj.parent, env=self.env, capture_output=True,
+                                  text=True, errors="replace")
+            if done.returncode:
+                return "link: "+done.stderr.strip()[-200:]
+        return isolated(obj)
+
+    def judge(self, version):
+        return self.attempt(version, self.read)
 
 
 def score(current, version, want):
@@ -212,8 +174,7 @@ def run(dev, source, versions, linker=None, workers=4, functions=()):
     ra, rb = Reader(a), Reader(b)
     with tempfile.TemporaryDirectory(prefix="kr-versions-", dir="/dev/shm" if os.path.isdir("/dev/shm") else None) as folder:
         bench = Bench(dev, source, folder, linker)
-        text = next(p for p in (dev.base/source, dev.out/source) if p.is_file()).read_bytes()
-        current = bench.build("current", text)
+        current = bench.judge(("current", bench.original.read_bytes(), None))[1]
         if isinstance(current, str):
             raise ConfigError("the current file does not build: "+current)
         want, helpers = {}, {}
@@ -229,30 +190,125 @@ def run(dev, source, versions, linker=None, workers=4, functions=()):
             return {}, {}, 0, []
 
         def attempt(version):
-            label, content, headers = version
-            result = bench.build(label, content)
-            if isinstance(result, str) and headers:
-                # Another version may need the headers beside it.
-                again = bench.build(label, content, headers())
-                result, label = (again, label+" [own headers]") if not isinstance(again, str) else (result, label)
+            label, result = bench.judge(version)
             return (label, {}, result) if isinstance(result, str) else (label, *score(current, result, want))
         with ThreadPoolExecutor(workers) as pool:
             results = list(pool.map(attempt, versions))
+            # The rest of a version can be wrong although one function in it is right.
+            solved = {n for _, rows, _ in results for n, r in rows.items() if r[0] == "explained"}
+            single = [short(n) for n in want if want[n] and n not in solved]
+            results += pool.map(attempt, file_versions.grafts(bench.original.read_bytes(), versions, single))
     return {n: w for n, w in want.items() if w}, helpers, sum(map(weight, want.values())), results
 
 
-def beside(repo, rev, path):
-    """Headers in the folder of a file at one revision."""
-    folder = str(Path(path).parent.as_posix())
-    names = [n for n in git(repo, "ls-tree", "--name-only", rev, folder+"/").splitlines() if n.endswith(".h")]
-    return [(Path(n).name, git(repo, "show", f"{rev}:{n}", text=False)) for n in names]
+def owners(dev):
+    """{function: object files that define it}, read from the build once and kept beside the reports."""
+    archive = next((p for p in (dev.out/"built-in.o", dev.out/"built-in.a", dev.out/"vmlinux.a") if p.is_file()), None)
+    if archive is None:
+        raise ConfigError("no built-in archive in the output")
+    kept, info = dev.reports/"arm64-objects.tsv", archive.stat()
+    stamp = f"# {archive} {info.st_size} {info.st_mtime_ns}"
+    lines = kept.read_text().splitlines() if kept.is_file() else []
+    if not lines or lines[0] != stamp:
+        env, done = dev.environment(), None
+        for tool in ("llvm-nm", "nm"):                     # nm cannot read LTO objects
+            if shutil.which(tool, path=env["PATH"]):
+                done = subprocess.run([shutil.which(tool, path=env["PATH"]), "-A", archive.name], cwd=dev.out, env=env,
+                                      capture_output=True, text=True, errors="replace")
+                break
+        if done is None or not done.stdout:
+            raise ConfigError("llvm-nm cannot read "+str(archive))
+        lines = [stamp]
+        for line in done.stdout.splitlines():
+            place, _, rest = line.rpartition(": ")
+            words = rest.split()
+            if len(words) > 1 and words[-2] in FUNCTIONS:
+                lines.append(f"{words[-1]}\t{re.split('[:[]', place.removeprefix(archive.name+':'))[0].strip().rstrip(']')}")
+        kept.parent.mkdir(parents=True, exist_ok=True)
+        kept.write_text("\n".join(lines)+"\n")
+    found = defaultdict(list)
+    for line in lines[1:]:
+        name, _, obj = line.partition("\t")
+        found[short(name)].append(obj)
+    return found
+
+
+def judge_file(dev, places, source, names, limit, linker, workers, rows):
+    """Add one row for each open function of a file."""
+    base = dict(source=source)
+    try:
+        versions, lost = collect(places, source, limit)
+        if not versions:
+            rows += [dict(base, function=short(n), result="no other version") for n in names]
+            return
+        want, helpers, start, results = run(dev, source, versions, linker, workers)
+    except (ConfigError, OSError, StopIteration) as error:
+        rows += [dict(base, function=short(n), result="failed", note=str(error)[:200]) for n in names]
+        return
+    errors = Counter(r[2] for r in results if isinstance(r[2], str))
+    failed, note = errors.total(), errors.most_common(1)[0][0][:200] if errors else ""
+    judged = [r for r in results if not isinstance(r[2], str)]
+    for name in names:
+        row = dict(base, function=short(name), versions=len(versions), failed=failed+lost, note=note)
+        rows.append(row)
+        if name not in want:
+            row["result"] = "only registers or order"
+            continue
+        # The least change to the rest of the file wins between versions that explain a function equally.
+        tries = sorted(((r[name][2], total, r[name][0], label) for label, r, total in judged if name in r))
+        row.update(wanted=weight(want[name]), helpers=" ".join(helpers[name][:8]))
+        if tries:
+            left, total, state, label = tries[0]
+            row.update(left=left, result=state)
+            if state in ("explained", "closer"):           # any version is as good as the next one otherwise
+                row.update(version=label, total=total, start=start)
+        else:
+            row["result"] = "no version builds" if not judged else "no effect"
+
+
+def scan(dev, places, limit=12, linker=None, workers=4, only="", report=print):
+    """Judge every file that owns an open function of the last `arm64_report`."""
+    path = dev.reports/"arm64-functions.tsv"
+    if not path.is_file():
+        raise ConfigError("run `tool arm64_report` first")
+    with path.open(encoding="utf-8", newline="") as stream:
+        names = [r["symbol"] for r in csv.DictReader(stream, delimiter="\t") if r["status"] in ("size", "different")]
+    owner, files, rows = owners(dev), defaultdict(set), []
+    for name in names:
+        objects = owner.get(short(name), [])
+        sources = [o[:-2]+".c" for o in objects if any((root/o).with_suffix(".c").is_file() for root in (dev.base, dev.out))]
+        if len(sources) == 1:
+            files[sources[0]].add(name)
+        else:
+            rows.append(dict(source=" ".join(objects[:3]), function=short(name),
+                             result="assembly or unknown" if not sources else "name in several files"))
+    lines = {}
+    patterns = dev.reports/"arm64-patterns.tsv"
+    if patterns.is_file():
+        with patterns.open(encoding="utf-8", newline="") as stream:
+            for row in csv.DictReader(stream, delimiter="\t"):
+                if row["pattern"] == "lines":
+                    lines.update(dict.fromkeys(row["names"].split(), row["detail"]))
+    for source in sorted(f for f in files if only in f):
+        start, names = len(rows), sorted(files[source])
+        judge_file(dev, places, source, names, limit, linker, workers, rows)
+        for name, row in zip(names, rows[start:], strict=True):
+            # A version that moves the lines by chance and spoils the rest of the file is no explanation.
+            if name in lines and (row["result"] != "explained" or row["total"] >= row["start"]):
+                row.update(result="line numbers", version="", note=lines[name])
+        counts = Counter(r["result"] for r in rows[start:])
+        report(f"{source}: "+", ".join(f"{n} {k}" for k, n in counts.most_common())
+               + "".join(f"; {n}" for n in sorted({r["note"] for r in rows[start:] if r["result"] == "line numbers"})))
+    return rows
 
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("device")
-    p.add_argument("source", help="C file, relative to the kernel tree")
+    p.add_argument("source", nargs="?", help="C file, relative to the kernel tree")
     p.add_argument("functions", nargs="*", help="only judge these functions")
+    p.add_argument("--open", nargs="?", const="", metavar="PART", help="every file that is open in the last arm64_report, "
+                   "or only those with PART in their path")
     p.add_argument("--repo", action="append", default=[], metavar="REPO[@REV]",
                    help="Git source to take versions from, such as repo@branch. @--all uses every branch. Repeatable")
     p.add_argument("--path", help="path of the file in those sources, when it differs")
@@ -262,19 +318,19 @@ def main(argv=None):
     p.add_argument("--linker", help="gold with the LLVM plugin. Default: LDGOLD of device.toml")
     p.add_argument("--rows", type=int, default=8, help="versions to print")
     args = p.parse_args(argv)
-    dev, path, seen, versions = Device(args.device), args.path or args.source, set(), []
-    for place in args.repo:
-        repo, _, rev = place.partition("@")
-        for label, blob, commit in history(repo, [rev] if rev else [], path, args.limit):
-            if blob not in seen:
-                seen.add(blob)
-                try:
-                    content = git(repo, "cat-file", "blob", blob, text=False)
-                except ConfigError:
-                    print(f"Not in this clone: {label}")
-                    continue
-                versions.append((label, content,
-                                 lambda repo=repo, commit=commit: beside(repo, commit, path)))
+    dev, path = Device(args.device), args.path or args.source
+    if (args.open is None) == (args.source is None):
+        p.error("name a source file or use --open")
+    if args.open is not None:
+        rows = scan(dev, args.repo, args.limit, args.linker, args.workers, args.open, lambda s: print(s, flush=True))
+        output = dev.reports/"arm64-versions.tsv"
+        stock.write(output, rows, "source function result wanted left total start versions failed version helpers note".split())
+        print("Functions: "+", ".join(f"{n} {k}" for k, n in Counter(r["result"] for r in rows).most_common()))
+        print(f"Details: {output}. These are leads, `tool image_diff` is the check.")
+        return
+    versions, lost = collect(args.repo, path, args.limit)
+    if lost:
+        print(f"{lost} versions are not in these clones.")
     versions += [(str(f), f.read_bytes(), None) for f in args.file]
     want, helpers, start, results = run(dev, args.source, versions, args.linker, args.workers,
                                         {short(f) for f in args.functions})

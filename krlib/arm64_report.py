@@ -136,10 +136,25 @@ def change(old, new):
     return sorted(old.keys()-new.keys()), sorted(new.keys()-old.keys())
 
 
+def objects(dev, owner, names):
+    """Replace guesses of the source file by the object that defines the function, when the build has only one."""
+    try:
+        found = arm64_versions.owners(dev)
+    except ConfigError:
+        return owner
+    owner = dict(owner)
+    for name in names:
+        places = found.get(arm64_versions.short(name), ())
+        if len(places) == 1 and owner.get(name, "~").startswith("~"):
+            stem = places[0].removesuffix(".o")
+            owner[name] = stem+(".S" if (dev.base/(stem+".S")).is_file() else ".c")
+    return owner
+
+
 def summarize(dev, parts, previous=None, search=()):
     rows, calls, tables, (data, moved, tally), (exports, export_text) = parts
     a, b = arm64_image.pair(dev)
-    owner = sources(a)
+    owner = objects(dev, sources(a), [row["symbol"] for row, _ in rows])
     found = {}
     functions = []
     for row, places in rows:

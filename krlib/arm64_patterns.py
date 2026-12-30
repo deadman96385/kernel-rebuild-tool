@@ -48,7 +48,7 @@ def type_ids(rows):
 def _row(kind, change, part, names, sources):
     pairs = sorted({p for n in part for p in names[n]})
     low, high = pairs[0], pairs[-1]
-    row = dict(functions=len(part), places=sum(len(names[n]) for n in part), names=" ".join(part[:12]),
+    row = dict(functions=len(part), places=sum(len(names[n]) for n in part), names=" ".join(part),
                files=" ".join(f"{f}({n})" for f, n in Counter(sources.get(n, "?") for n in part).most_common(3)))
     if kind == "text":
         return dict(row, pattern="text", detail=f"stock {low[0]}",
