@@ -55,6 +55,11 @@ def audit(dev, project, repo):
         header, name = entry.split("\t", 1)
         file = repo/name
         key = f"{project}/{name}"
+        # Android kernels use a Make include named scripts/Makefile.dtbo.
+        # Identify only text Kbuild rules at this path. Other overlays are outputs.
+        overlay_rules = (name == "scripts/Makefile.dtbo" and not file.is_symlink() and
+                         file.is_file() and file.read_bytes().isascii() and
+                         b"\0" not in file.read_bytes() and b"%.dtbo:" in file.read_bytes())
         if header.startswith("160000"):
             problems.append(f"undeclared Git submodule {key}")
         elif file.is_symlink():
@@ -66,12 +71,12 @@ def audit(dev, project, repo):
                           "SKILL.md", "STARTER.md", "module-dependencies.tsv", "repairs.json", "HANDOFF.md"} or \
                 set(Path(name).parts) & {"kr-generated", "kr-shadow", "kr-primary", "krlib", "__pycache__"} or \
                 name.startswith(("reports/", "notes/", "work/")+forbidden) or \
-                file.name.startswith("kr_primary") or file.suffix in (".ko", ".img", ".dtb", ".dtbo", ".pyc"):
+                file.name.startswith("kr_primary") or (file.suffix in (".ko", ".img", ".dtb", ".dtbo", ".pyc") and not overlay_rules):
             problems.append(f"recovery or output file {key}")
         elif file.suffix in (".o_shipped", ".o", ".a", ".bin", ".fw", ".so") or key in approved:
             if approved.get(key) != digest(file):
                 problems.append(f"unapproved binary {key}")
-        elif file.name in ("Kbuild", "Makefile", "Android.mk", "BUILD.bazel", "Kconfig") or \
+        elif overlay_rules or file.name in ("Kbuild", "Makefile", "Android.mk", "BUILD.bazel", "Kconfig") or \
                 file.suffix in (".bzl", ".mk", ".config", ".dts", ".dtsi", ".dtso"):
             for line in file.read_text(errors="replace").splitlines():
                 if line.strip().startswith(("#", "//", "*")):

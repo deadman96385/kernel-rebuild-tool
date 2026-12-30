@@ -266,6 +266,17 @@ project="board"
         with self.assertRaises(ConfigError):
             Plan(self.dev).require()
 
+    def test_dtbo_rules_are_source_but_overlay_images_are_outputs(self):
+        rules = self.src/"scripts/Makefile.dtbo"
+        rules.parent.mkdir()
+        rules.write_text("$(obj)/%.dtbo: $(src)/%.dts FORCE\n")
+        self.pin()
+        assembly.audit(self.dev, "board", self.src)
+        for data in (b"\xd0\x0d\xfe\xed", b"%.dtbo:\x00", b"unknown", b"%.dtbo: /home/a/files/x"):
+            rules.write_bytes(data)
+            with self.assertRaises(ConfigError):
+                assembly.audit(self.dev, "board", self.src)
+
     def test_shipped_inputs_need_digest(self):
         (self.pkg/"Makefile").write_text("obj-m += sensor.o\nsensor-y := part.o private.o\n")
         (self.pkg/"part.c").write_text("int part;\n")
