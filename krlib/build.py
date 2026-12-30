@@ -46,7 +46,12 @@ def symvers_line(layout, symbol, row):
 def write_providers(dev, vendor, layout, stems):
     """Link against stock providers, always omitting the module's own exports."""
     folder = dev.work/"providers"
-    lines = [(norm(row[0]), symvers_line(layout, sym, row)) for sym, row in sorted(vendor.items())]
+    # Clang LTO in older Kbuild releases exports the intermediate object name.
+    suffix = dev.build.get("provider_suffix", "")
+    if suffix not in ("", ".lto"):
+        raise ConfigError("unsupported module provider suffix")
+    lines = [(norm(row[0]), symvers_line(layout, sym, (row[0] + suffix, *row[1:])))
+             for sym, row in sorted(vendor.items())]
     for stem in stems:
         put(folder/f"{stem}.symvers", "".join(t for owner, t in lines if owner != norm(stem)))
     return folder
@@ -64,6 +69,15 @@ def header_overlay(dev, donor):
     return (out, sha256(repr(sorted(files.items())).encode()).hexdigest()[:16]) if files else None
 
 
+def mapped_source(data, filename):
+    """Set the C preprocessor's original source path without changing line numbers."""
+    if not filename.startswith("/") or any(c in filename for c in ('"', chr(92), chr(10), chr(13), chr(0))):
+        raise ConfigError("expected an absolute source filename without escapes")
+    # genksyms identifies source-local types by the original input filename.
+    # The directive names line zero because the following #endif consumes it.
+    return ('#ifndef __GENKSYMS__' + chr(10) + '#line 0 "' + filename + '"' + chr(10) + "#endif" + chr(10)).encode() + data
+
+
 def generate(dev, recipe, donor, header, dest):
     """Copy the sources and write a Kbuild file. The donor tree stays read-only."""
     root, base = donor.path, donor.path/recipe.directory
@@ -78,7 +92,12 @@ def generate(dev, recipe, donor, header, dest):
                 wanted[(Path(s).parent/h.name).as_posix()] = h
     put(dest/"kr-generated/donor.h", header)
     for rel, src in wanted.items():
-        put(dest/rel, src.read_bytes())
+        data = src.read_bytes()
+        if donor.prefix and dev.build.get("source_line_paths") and src.suffix == ".c":
+            if dev.build.get("macro_prefix_map", True):
+                raise ConfigError("choose one source path mapping method")
+            data = mapped_source(data, str(Path(donor.prefix)/src.relative_to(root)))
+        put(dest/rel, data)
     objects = list(recipe.objects) or [str(Path(s).with_suffix(".o")) for s in recipe.sources]
     lines = []
     if len(objects) != len(recipe.sources):
@@ -110,7 +129,7 @@ def generate(dev, recipe, donor, header, dest):
     all_flags = ["-include $(src)/kr-generated/donor.h", "-I$(src)", "-I{base}"]
     all_flags += [f"-I{p}" for p in dev.build.get("includes", [])]
     prefix = donor.prefix
-    if prefix is not None:
+    if prefix is not None and dev.build.get("macro_prefix_map", True):
         # __FILE__ strings are data. Reproduce the path the vendor build used.
         all_flags += [f"-fmacro-prefix-map=$(src)={prefix}/{recipe.directory}", f"-fmacro-prefix-map={{donor}}={prefix}"]
     all_flags += [f for f in flags if not f.startswith("shadow:")] + [f"-D{c}_MODULE=1" for c in configs]
@@ -209,7 +228,7 @@ def seed_edit(dev, plan):
     dest = dev.work/"edits"/plan["stem"]
     if dest.exists():
         return dest, False
-    skip = shutil.ignore_patterns("*.o", "*.ko", "*.mod", "*.mod.c", ".*", "*.log", "result.json", "compare.json", "repairs.json", "stubs-tried",
+    skip = shutil.ignore_patterns("*.o", "*.o.symversions", "*.ko", "*.mod", "*.mod.c", ".*", "*.log", "result.json", "compare.json", "repairs.json", "stubs-tried",
                                   "modules.order", "Module.symvers")
     shutil.copytree(plan["dest"], dest/"tree", ignore=skip)
     shutil.copytree(plan["dest"], dest/"orig", ignore=skip)
@@ -218,7 +237,7 @@ def seed_edit(dev, plan):
 
 
 def edit_patch(dest):
-    run = subprocess.run(["diff", "-urN", "-x", "*.o", "-x", "*.ko", "-x", "*.mod*", "-x", ".*", "-x", "*.log",
+    run = subprocess.run(["diff", "-urN", "-x", "*.o", "-x", "*.o.symversions", "-x", "*.ko", "-x", "*.mod*", "-x", ".*", "-x", "*.log",
                           "-x", "result.json", "-x", "compare.json", "-x", "modules.order", "-x", "Module.symvers", "orig", "tree"],
                          cwd=dest, capture_output=True, text=True)
     if run.returncode > 1:

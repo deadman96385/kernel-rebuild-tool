@@ -133,7 +133,8 @@ class Device:
         return env
 
     def make(self, *args):
-        return ["make", "-C", str(self.base), f"O={self.out}", f"ARCH={self.arch}",
+        output = [] if self.base == self.out else [f"O={self.out}"]
+        return ["make", "-C", str(self.base), *output, f"ARCH={self.arch}",
                 *(self.expand(a) for a in self.build.get("make", [])), *args]
 
     def expand_flag(self, flag):

@@ -241,6 +241,7 @@ class Patch(unittest.TestCase):
                 (Path(tmp)/side/"m.c").write_text(text)
             (Path(tmp)/"tree/m.o").write_bytes(b"\0")
             (Path(tmp)/"tree/new.h").write_text("n\n")
+            (Path(tmp)/"tree/m.o.symversions").write_text("__crc_sample = 0x12345678;")
             text = edit_patch(tmp)
             subprocess.run(["patch", "-s", "-p1", "--fuzz=0"], cwd=Path(tmp)/"orig", input=text, text=True, check=True)
             self.assertEqual((Path(tmp)/"orig/m.c").read_text(), "a\nB\nc\n")
