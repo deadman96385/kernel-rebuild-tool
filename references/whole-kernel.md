@@ -76,7 +76,7 @@ The rows are in `arm-functions.tsv`, `arm-data.tsv` and the other `arm-*.tsv` fi
 
 `tool source_versions FILE.c --repo REPO@--all` compiles every version of a file from a Git source and compares each function with stock, in seconds and without a link. `--open` does it for every file that is open in the last report. `--file VERSION.c` adds a complete file, `--module STOCK.ko` judges a module, and `--tree` and `--build` choose the build. Start with every later release. Single functions often come from another release than the rest of the file. `explained` means equal apart from what the linker fills in. That is a candidate, not proof. A source that keeps the file in another folder is searched by its name. Nothing is written to the source tree.
 
-The former `tool open_report DEVICE TREE BUILD` and `tool try_source DEVICE TREE BUILD FILE.c FUNCTION|all VERSION.c...` still work with their old arguments. `try_source` prints the number of differing words for each version, which helps while editing one function by hand.
+The former `kr.py -d DEVICE tool open_report TREE BUILD` and `kr.py -d DEVICE tool try_source TREE BUILD FILE.c FUNCTION|all VERSION.c...` still work with their old arguments (`kr.py tool` supplies `DEVICE` automatically from `-d`). `try_source` prints the number of differing words for each version, which helps while editing one function by hand.
 
 Causes that were left at the end on the RM330:
 
