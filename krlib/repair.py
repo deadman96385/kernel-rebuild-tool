@@ -4,10 +4,12 @@ Each guess is only a build option. The comparison with stock still decides
 whether the result counts, so a wrong guess costs build time and nothing else.
 """
 from collections import defaultdict
+from fnmatch import fnmatchcase
 from functools import lru_cache
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 
 ERRORS = (
@@ -39,12 +41,45 @@ def guards(text, end):
 class Repairer:
     def __init__(self, dev, donor):
         self.dev, self.donor, self.root = dev, donor, donor.path
+        self._rg = shutil.which("rg")
+        self._grep = shutil.which("grep")
+
+    @lru_cache(None)
+    def _file_index(self, where):
+        """Map basename -> tuple of POSIX relative paths below `where`, skipping .git."""
+        by_name = defaultdict(list)
+        base = str(where)
+        for dirpath, dirnames, filenames in os.walk(base):
+            dirnames[:] = [d for d in dirnames if d != ".git"]
+            rel_dir = os.path.relpath(dirpath, base).replace(os.sep, "/")
+            prefix = "" if rel_dir == "." else rel_dir + "/"
+            for fn in filenames:
+                by_name[fn].append(prefix + fn)
+        return {k: tuple(sorted(v)) for k, v in by_name.items()}
+
+    def find_files(self, filename, where):
+        """O(1) cached lookup of all relative paths with the given basename."""
+        return self._file_index(where).get(filename, ())
 
     @lru_cache(None)
     def grep(self, pattern, glob, where):
-        run = subprocess.run(["grep", "-rlE", "--include="+glob, pattern, "."], cwd=where,
-                             capture_output=True, text=True, errors="replace")
-        return tuple(sorted(p[2:] for p in run.stdout.splitlines()))
+        if self._rg:
+            run = subprocess.run([self._rg, "-l", "--no-messages", "--glob", glob, "-e", pattern, "."],
+                                 cwd=where, capture_output=True, text=True, errors="replace")
+            return tuple(sorted(p.removeprefix("./").replace("\\", "/") for p in run.stdout.splitlines() if p))
+        if self._grep:
+            run = subprocess.run([self._grep, "-rlE", "--include="+glob, pattern, "."], cwd=where,
+                                 capture_output=True, text=True, errors="replace")
+            return tuple(sorted(p[2:] for p in run.stdout.splitlines()))
+        rx = re.compile(pattern, re.M)
+        hits = []
+        for fn, paths in self._file_index(where).items():
+            if not fnmatchcase(fn, glob):
+                continue
+            for rel in paths:
+                if rx.search((Path(where)/rel).read_text(encoding="utf-8", errors="replace")):
+                    hits.append(rel)
+        return tuple(sorted(hits))
 
     def nearest(self, paths, directory):
         """Closest by shared path. Refuse a tie."""
@@ -82,7 +117,10 @@ class Repairer:
         new = []
         # A broken line in a header is nearly always the unused "option off" branch.
         for path, line in dict.fromkeys(IN_HEADER.findall(log)):
-            text = Path(path).read_text(errors="replace")
+            header_path = Path(path)
+            if not header_path.is_file():
+                continue
+            text = header_path.read_text(encoding="utf-8", errors="replace")
             at = sum(map(len, text.splitlines(True)[:int(line)-1]))
             new += guards(text, at)
         for kind, pattern in ERRORS:
@@ -93,14 +131,14 @@ class Repairer:
                 if kind == "header":
                     where = re.search(rf"^\S*/{re.escape(recipe.stem)}/(\S+):\d+:\d+: (?:fatal )?error: '{re.escape(m)}'", log, re.M)
                     near = os.path.dirname(f"{recipe.directory}/{where[1] if where else 'x'}")
-                    hits = [h for h in self.grep(".", Path(m).name, self.root) if ("/"+h).endswith("/"+m)]
+                    hits = [h for h in self.find_files(Path(m).name, self.root) if ("/"+h).endswith("/"+m)]
                     pick = self.nearest(hits, near)
                     if pick:
                         new.append("-I{donor}/"+(pick[:-len(m)].rstrip("/") or "."))
                     elif (self.dev.base/recipe.directory/m).is_file():
                         new.append(f"-I{{srctree}}/{recipe.directory}")
                     elif not hits:
-                        own = [h for h in self.grep(".", Path(m).name, self.dev.base) if ("/"+h).endswith("/"+m)]
+                        own = [h for h in self.find_files(Path(m).name, self.dev.base) if ("/"+h).endswith("/"+m)]
                         if len(own) == 1:
                             new.append("-I{srctree}/"+own[0][:-len(m)].rstrip("/"))
                     continue
