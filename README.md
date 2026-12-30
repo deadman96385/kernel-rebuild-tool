@@ -4,9 +4,12 @@ Rebuild Android kernels, vendor modules, and device trees from donor sources. Co
 
 Run the CLI directly. For Codex or Claude Code, copy this repository into your skills directory as `kernel-rebuild`. See the [skill](SKILL.md) and [starter prompt](STARTER.md).
 
-For older ARM devices, see [Recovering built-in drivers](references/legacy-arm.md). The [DJI RC RM330 example](examples/rm330.toml) starts from the full firmware archive. It extracts the kernel, board trees and modules, then inventories linked text by symbol. A pinned Kbuild tree lets you test source edits against those same symbols.
+Whole kernels work too, not only modules. Two guides lead through it:
 
-After a linked trial, [profile-corpus RUN](references/legacy-arm.md#profile-the-whole-stock-image) builds a searchable inventory of verified bodies and remaining work. Find C units whose emitted functions all agree, compare driver areas and inspect stock-only names in `reports/corpus/RUN/index.html`. [Independent linked builds](references/legacy-arm.md#compare-independent-linked-builds) show additional matches while preserving the original verdicts and checking all export versions. [External module trials](references/legacy-arm.md#rebuild-external-arm-modules-from-source) combine independent donor evidence by stock location and retain each whole-module comparison. Use `--check` to replay the profile.
+- [Whole ARM kernels](references/whole-kernel.md), with drivers built into the image. The [DJI RC RM330 example](examples/rm330.toml) starts from the firmware archive. [Recovering built-in drivers](references/legacy-arm.md) is the detailed reference.
+- [ARM64 kernels](references/arm64-kernel.md), including Clang LTO and CFI.
+
+Whole-kernel support is beta. Many of the specialised ARM tools grew out of one device and may need changes for another. Nothing in this repository flashes a device.
 
 ## Quick start
 
@@ -54,7 +57,7 @@ Run `python3 kr.py -d DEVICE.toml COMMAND`. Append `--help` to any command for o
 | `tool source_versions` | Try every version of a C file from Git histories and rank them by what they explain. `--open` does it for every open file. ARM and ARM64, no kernel link. |
 | `tool patch_series`, `--trial NAME` | Keep kernel trials as patches in one source tree and build them incrementally with a memory guard. |
 | `tool reclaim` | Show or remove the object files of finished outputs. |
-| `tool [NAME]` | List or run every specialised check. |
+| `tool [NAME]` | List or run every specialised check. The list and `tool NAME --help` need no `device.toml`. |
 | `split-config`, `scratch` | Keep recipes in `experiments/` and one-off scripts in the work folder. |
 | `layout`, `native` | Inspect project mounts and prebuilts. Build a pinned workspace in a disposable checkout. |
 | `sweep`, `leads` | Find local donor recipes, try build fixes, rank candidates, and locate missing sources. |
@@ -79,12 +82,13 @@ Preview with `assemble --dry-run`. After `assemble`, review and commit each proj
 
 | Kernel | Architecture | Local results |
 | --- | --- | --- |
-| [RM330 4.9.227-perf+](examples/rm330.toml) | ARM | Stock import, linked Qualcomm donor, module audit and automatic source trials tested on 01.03.2500. The donor still differs from stock. |
+| [RM330 4.9.227-perf+](examples/rm330.toml) | ARM | Whole kernel. All 45,486 functions agree with stock. The image and all 22 modules equal stock except for build IDs, module signatures and debug data, in two clean builds. |
+| Essential GEM 4.14.170 | ARM64, Clang LTO and CFI | Whole kernel, in progress. 106,864 of 107,112 compared functions agreed in trial 83. |
 | [Linux 4.18](examples/linux-4.18.toml) | ARM and ARM64 | MT6580 and MT8173 DTBs reproduced across two clean builds each. |
 | [MID7021 4.19.191](examples/mid7021.toml) | ARM | Built `zImage`, the MT6765 tree, and eight of ten vendor modules. One module matched. `fpsgo` and `hcnstub` remain missing. |
 | [SN515AR 6.12.38](examples/sn515ar.toml) | ARM64 | Android 16 Kleaf build covered all 502 stock module names. Of 518 packaged copies, 447 matched, 57 differed in metadata, nine in ABI, and five in code or data. |
 
-Six SN515AR performance modules still use 12 precompiled objects. The generic, Qualcomm GKI, and Samsung Exynos [profiles](profiles/) are layout templates. Hardware remains unverified.
+Six SN515AR performance modules still use 12 precompiled objects. The generic, Qualcomm GKI, and Samsung Exynos [profiles](profiles/) are layout templates. None of these results has been verified on hardware.
 
 For [standalone device trees](references/workspaces.md#legacy-device-trees), install `device-tree-compiler` and configure the 4.18 example. Run `python3 kr.py -d device.toml native linux --dtbs-only`. Find retained outputs and hashes in `reports/dtbs.json`.
 
@@ -92,4 +96,8 @@ For [standalone device trees](references/workspaces.md#legacy-device-trees), ins
 
 A `match` means the normalized ELF comparison passed. Raw bytes, signatures, and local build labels can differ. See [mismatch causes](references/mismatch-causes.md) for `meta-diff`, `abi-diff`, and `code-diff`. For `invalid-elf`, check the input. For `build-failed` or `no-recipe`, inspect the build log or run `leads`.
 
-Run `python3 -m unittest discover -s tests -v` with Clang, LLVM, AArch64 GCC, e2fsprogs, device-tree-compiler and the Python requirements installed. For [device checks](tests/test_devices.py), set `KR_RM330`, `KR_SN515AR` or `KR_MID7021` to your imported `device.toml`. For optional artifact checks use `KR_SN515AR_BUILD` or `KR_MID7021_BUILD` for the build root.
+Run `python3 -m unittest discover -s tests -v` with Clang, LLVM, AArch64 GCC, e2fsprogs, device-tree-compiler and the Python requirements installed. For [device checks](tests/test_devices.py), set `KR_RM330`, `KR_SN515AR` or `KR_MID7021` to your imported `device.toml`. For optional artifact checks use `KR_SN515AR_BUILD` or `KR_MID7021_BUILD` for the build root. Tests that need such a device are skipped without it.
+
+## License
+
+[MIT](LICENSE). The `tools/*.cpp.patch` files change LLVM 8 and stay under [LLVM's license](tools/LICENSE-LLVM.txt). Kernel source that you rebuild, and patches made from it, keep the license of the kernel or vendor.
