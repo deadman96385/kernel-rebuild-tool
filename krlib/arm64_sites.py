@@ -4,8 +4,8 @@ from struct import iter_unpack
 import argparse
 
 from .arm64_drift import inventory
-from . import builtins, stock
-from .config import Device, ConfigError
+from . import arm64_image, stock
+from .config import Device
 
 
 def category(x, y, page_regs):
@@ -74,12 +74,9 @@ def compare(a, b, ta, tb, stats):
 
 
 def report(dev):
-    a = stock.kernel_bytes(dev.stock_kernel)
-    b = stock.kernel_bytes(dev.out/"arch/arm64/boot/Image")
-    if any(x[56:60] != b"ARM\x64" for x in (a, b)):
-        raise ConfigError("expected ARM64 Image")
+    a, b = arm64_image.pair(dev)
     stats = Counter()
-    rows = list(compare(a, b, builtins.symbol_table(a)[1], builtins.symbol_table(b)[1], stats))
+    rows = list(compare(a.data, b.data, a.table, b.table, stats))
     rows.sort(key=lambda r: (-r["other"], -r["changed_words"], r["symbol"]))
     path = dev.reports/"arm64-sites.tsv"
     stock.write(path, rows, ("kind symbol stock_name trial_name size stock_offset trial_offset "

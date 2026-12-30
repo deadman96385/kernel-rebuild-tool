@@ -3,7 +3,7 @@ import argparse
 import json
 import struct
 from collections import Counter, defaultdict
-from . import builtins, stock
+from . import arm64_image, stock
 from .config import ConfigError, Device
 
 RECORD = struct.Struct("<4QII")
@@ -105,13 +105,7 @@ def compare(left, right):
 
 
 def report(dev):
-    def load(path):
-        data = stock.kernel_bytes(path)
-        if data[56:60] != b"ARM\x64":
-            raise ConfigError("expected ARM64 Image")
-        return list(read_sites(data, *builtins.symbol_table(data)))
-
-    left, right = load(dev.stock_kernel), load(dev.out/"arch/arm64/boot/Image")
+    left, right = (list(read_sites(i.data, i.origin, i.table)) for i in arm64_image.pair(dev))
     rows = list(compare(left, right))
     path = dev.reports/"arm64-debug.tsv"
     stock.write(path, rows, ("reason file module function stock_line trial_line delta stock_flags "

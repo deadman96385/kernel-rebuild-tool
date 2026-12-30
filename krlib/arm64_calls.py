@@ -4,8 +4,8 @@ from collections import Counter, defaultdict
 from struct import iter_unpack
 
 from .arm64_drift import inventory
-from . import builtins, stock
-from .config import ConfigError, Device
+from . import arm64_image, stock
+from .config import Device
 
 
 def targets(index):
@@ -58,15 +58,9 @@ def compare(a, b, ta, tb, stats):
 
 
 def report(dev):
-    def read(path):
-        data = stock.kernel_bytes(path)
-        if data[56:60] != b"ARM\x64":
-            raise ConfigError("expected ARM64 Image")
-        return data, builtins.symbol_table(data)[1]
-    a, ta = read(dev.stock_kernel)
-    b, tb = read(dev.out/"arch/arm64/boot/Image")
+    a, b = arm64_image.pair(dev)
     stats = Counter()
-    rows = list(compare(a, b, ta, tb, stats))
+    rows = list(compare(a.data, b.data, a.table, b.table, stats))
     path = dev.reports/"arm64-calls.tsv"
     stock.write(path, rows, "kind caller branch target stock trial delta stock_offset trial_offset".split())
     print(path)

@@ -3,8 +3,8 @@ import argparse
 from collections import Counter, defaultdict
 import re
 
-from . import builtins, stock
-from .config import ConfigError, Device
+from . import arm64_image, stock
+from .config import Device
 
 
 def inventory(table):
@@ -42,12 +42,8 @@ def drift(stock_table, trial_table):
 
 
 def report(dev):
-    def read(path):
-        data = stock.kernel_bytes(path)
-        if data[56:60] != b"ARM\x64":
-            raise ConfigError("expected ARM64 Image")
-        return builtins.symbol_table(data)[1]
-    rows = list(drift(read(dev.stock_kernel), read(dev.out/"arch/arm64/boot/Image")))
+    a, b = arm64_image.pair(dev)
+    rows = list(drift(a.table, b.table))
     rows.sort(key=lambda r: (r["reason"], -abs(r["delta"]), r["symbol"]))
     path = dev.reports/"arm64-drift.tsv"
     stock.write(path, rows, "reason kind symbol delta stock_count trial_count stock_name stock_offset stock_size trial_name trial_offset trial_size".split())

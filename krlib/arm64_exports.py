@@ -2,7 +2,7 @@
 import argparse
 from collections import Counter
 import struct
-from . import builtins, stock
+from . import arm64_image, stock
 from .config import ConfigError, Device
 
 
@@ -45,10 +45,8 @@ def table(data, symbols):
 
 
 def decode(path):
-    data = stock.kernel_bytes(path)
-    if data[56:60] != b"ARM\x64":
-        raise ConfigError("expected ARM64 Image")
-    return table(data, builtins.symbol_table(data)[1])
+    image = arm64_image.load(path)
+    return table(image.data, image.table)
 
 
 def compare(dev):

@@ -3,13 +3,14 @@ import argparse
 import struct
 from collections import Counter, defaultdict
 from itertools import zip_longest
-from . import builtins, stock
+from . import arm64_image, stock
 from .config import Device, ConfigError
 
 ENTRY = struct.Struct("<iiHH")
 
 
-def locations(image, symbols):
+def records(image, symbols):
+    """Yield (code offset, file, flags, line) for every BUG and WARN record."""
     def boundary(name):
         hits = [off for off, _, label in symbols if label == name]
         if len(hits) != 1:
@@ -19,7 +20,6 @@ def locations(image, symbols):
     end = boundary("__stop___bug_table")
     if not 0 <= start < end <= len(image) or start % 4 or (end-start) % ENTRY.size:
         raise ConfigError("invalid diagnostic table size or range")
-    rows = Counter()
     for off in range(start, end, ENTRY.size):
         # On ARM64 both relative pointers use the beginning of the record.
         code, rel, line, flags = ENTRY.unpack_from(image, off)
@@ -29,8 +29,11 @@ def locations(image, symbols):
         stop = image.find(b"\0", pos, pos+4096)
         if stop <= pos or not line:
             raise ConfigError("invalid diagnostic source location")
-        rows[image[pos:stop], flags, line] += 1
-    return rows
+        yield off+code, image[pos:stop], flags, line
+
+
+def locations(image, symbols):
+    return Counter((file, flags, line) for _, file, flags, line in records(image, symbols))
 
 
 def diff(a, b):
@@ -50,12 +53,7 @@ def diff(a, b):
 
 
 def report(dev):
-    def read(path):
-        data = stock.kernel_bytes(path)
-        if data[56:60] != b"ARM\x64":
-            raise ConfigError("expected ARM64 Image")
-        return locations(data, builtins.symbol_table(data)[1])
-    a,b = read(dev.stock_kernel),read(dev.out/"arch/arm64/boot/Image")
+    a, b = (locations(i.data, i.table) for i in arm64_image.pair(dev))
     rows = list(diff(a,b))
     path = dev.reports/"arm64-source.tsv"
     stock.write(path,rows,"file flags stock_line trial_line delta occurrences reason".split())
