@@ -8,6 +8,7 @@ A file whose basename is unique in the tree is the last resort.
 """
 import ast
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from functools import lru_cache
 import os
@@ -162,6 +163,7 @@ def enabled_configs(dev, donor):
 
 def bazel(dev, donor, enabled, wanted):
     found, exported, pending = defaultdict(list), {}, []
+    wanted_norm = {norm(s): s for s in wanted}
     root = donor.path
     parsed = {}
 
@@ -211,8 +213,9 @@ def bazel(dev, donor, enabled, wanted):
             out = call.get("out") or name
             if not isinstance(out, str) or not isinstance(call.get("srcs"), list) or call["rule"] in ("filegroup", "ddk_headers"):
                 continue
-            stem = Path(out).name.removesuffix(".ko")
-            if stem not in wanted:
+            raw_stem = Path(out).name.removesuffix(".ko")
+            stem = wanted_norm.get(norm(raw_stem))
+            if stem is None:
                 continue
             srcs = list(call["srcs"])
             cond = call.get("conditional_srcs")
@@ -263,32 +266,37 @@ def kbuild(dev, donor, made, wanted, skip):
     names = {norm(s): s for s in wanted if s not in skip}
     entry = re.compile(r"\b([\w-]+)\.o\b")
     env = dict(dev.environment(), MAKEFLAGS="")
+    mounts = {p.role: str(p.path) for p in dev.donors if p.workspace and p.workspace == donor.workspace}
+    variables = {k: mounts[v] for k, v in (("MTK_KERNEL_MODULES", "vendor_modules"),
+                ("DEVICE_MODULES_DIR", "device_modules")) if v in mounts}
+    variables.update(dev.vars)
+    configs_text = "\n".join(f"{k} := {v}" for k, v in made.items() if "#" not in v)
+    vars_text = "\n".join(f"{k} := {v}" for k, v in variables.items())
+
+    candidates = []
     for path in sorted([*donor.path.rglob("Makefile"), *donor.path.rglob("Kbuild")]):
-        text = path.read_text(errors="replace").replace("\\\n", " ")
+        text = path.read_text(encoding="utf-8", errors="replace").replace("\\\n", " ")
         stems = set()
         for line in text.splitlines():
             m = re.match(r"\s*(?:obj-(?:\$[({]\w+[)}]|[ym])|[\w-]+)\s*[:+]?=(.*)", line)
             if m and line.lstrip().startswith("obj-"):
                 stems |= {names[norm(s)] for s in entry.findall(m[1]) if norm(s) in names}
-        if not stems:
-            continue
+        if stems:
+            candidates.append((path, text, sorted(stems)))
+
+    def probe_one(item):
+        path, text, stems = item
         base = path.parent
         prints = ["$(info @@flags " + "$(subdir-ccflags-y) $(EXTRA_CFLAGS) $(ccflags-y))"]
-        for s in sorted(stems):
+        for s in stems:
             prints.append(f"$(info @@src {s} $({s}-objs) $({s}-y) $({s}-m))")
             prints.append(f"$(info @@own {s} $(CFLAGS_{s}.o))")
         # Capture explicit copy/compile prerequisites as resolved by make.
         for target, source in re.findall(
                 r"^\$\(obj\)/([\w./+-]+\.o)\s*:\s*(\S+\.(?:o_shipped|c|S))\b", text, re.M):
             prints.append(f"$(info @@input {target} {source})")
-        mounts = {p.role: str(p.path) for p in dev.donors if p.workspace and p.workspace == donor.workspace}
-        variables = {k: mounts[v] for k, v in (("MTK_KERNEL_MODULES", "vendor_modules"),
-                    ("DEVICE_MODULES_DIR", "device_modules")) if v in mounts}
-        variables.update(dev.vars)
         body = PROBE.format(srctree=dev.base, out=dev.out, base=base, donor=donor.path, makefile=path,
-                            configs="\n".join(f"{k} := {v}" for k, v in made.items() if "#" not in v),
-                            variables="\n".join(f"{k} := {v}" for k, v in variables.items()),
-                            prints="\n".join(prints))
+                            configs=configs_text, variables=vars_text, prints="\n".join(prints))
         with tempfile.TemporaryDirectory() as tmp:
             probe = Path(tmp)/"probe.mk"
             probe.write_text(body)
@@ -296,7 +304,7 @@ def kbuild(dev, donor, made, wanted, skip):
                 run = subprocess.run(["make", "-s", "-f", probe], cwd=tmp, env=env, text=True,
                                      capture_output=True, timeout=30, errors="replace")
             except subprocess.TimeoutExpired:
-                continue
+                return []
         shared, sources, own, inputs = [], {}, {}, {}
         for line in run.stdout.splitlines():
             kind, _, rest = line.partition(" ")
@@ -309,7 +317,8 @@ def kbuild(dev, donor, made, wanted, skip):
             elif kind in ("@@src", "@@own"):
                 stem, _, rest = rest.partition(" ")
                 (sources if kind == "@@src" else own)[stem] = rest.split()
-        for stem in sorted(stems):
+        recipes_out = []
+        for stem in stems:
             objs = sources.get(stem) or [stem+".o"]
             srcs = []
             objects = list(dict.fromkeys(objs))
@@ -332,9 +341,20 @@ def kbuild(dev, donor, made, wanted, skip):
                 elif a.startswith("-I") and len(a) > 2:
                     inc = Path(a[2:]) if a[2:].startswith("/") else donor.path/a[2:]
                     flags.append(f"-I{inc}" if inc.is_dir() else f"-I{dev.base}/{a[2:].lstrip('/')}")
-            found[stem].append(Recipe(stem, donor.name, base.relative_to(donor.path).as_posix(),
-                                      srcs, "kbuild", list(dict.fromkeys(flags)), objects,
-                                      rule=str(path.relative_to(donor.path))))
+            recipes_out.append((stem, Recipe(stem, donor.name, base.relative_to(donor.path).as_posix(),
+                                             srcs, "kbuild", list(dict.fromkeys(flags)), objects,
+                                             rule=str(path.relative_to(donor.path)))))
+        return recipes_out
+
+    if len(candidates) > 1:
+        workers = min(8, os.cpu_count() or 4, len(candidates))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            batches = list(pool.map(probe_one, candidates))
+    else:
+        batches = [probe_one(c) for c in candidates]
+    for batch in batches:
+        for stem, recipe in batch:
+            found[stem].append(recipe)
     return found
 
 
