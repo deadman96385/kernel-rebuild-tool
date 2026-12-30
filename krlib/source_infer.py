@@ -314,7 +314,7 @@ def conditional_defaults(data, origin, table, files, spec):
 
 
 def infer(dev, options, files, read):
-    from . import focaltech
+    from . import adapters
     data = stock.kernel_bytes(dev.stock_kernel)
     origin, table = builtins.symbol_table(data)
     evidence = {}
@@ -339,11 +339,12 @@ def infer(dev, options, files, read):
             files[path] = files[path].replace(old, record["symbol"].encode())
         _, refs, raw = stock_chip(data, origin, table, spec)
         evidence["chip"] = dict(stock_copies=refs, fields=chip(files, model, raw, record["ids"]))
+        ft = adapters.load("focaltech")
         if factory := spec.get("factory"):
-            evidence["factory"] = focaltech.diagnostics(files, read, factory, data, origin, table)
+            evidence["factory"] = ft.diagnostics(files, read, factory, data, origin, table)
         if flash := spec.get("flash"):
             require("selector" in evidence, "missing firmware selector")
-            evidence["flash"] = focaltech.firmware(files, read, flash, options["selector"], data, origin, table)
+            evidence["flash"] = ft.firmware(files, read, flash, options["selector"], data, origin, table)
     return evidence
 
 

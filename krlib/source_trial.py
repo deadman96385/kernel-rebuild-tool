@@ -12,8 +12,8 @@ import tempfile
 
 from elftools.elf.elffile import ELFFile
 
-from . import build, builtins, calibration, callback_stores, kernel_trial, link_audit, native, source_adapt, source_port
-from . import focaltech, notifier, rodata_link, source_infer, state_anchor, state_link, stock
+from . import adapters, build, builtins, calibration, callback_stores, kernel_trial, link_audit, native, source_adapt, source_port
+from . import notifier, rodata_link, source_infer, state_anchor, state_link, stock
 from .config import ConfigError, git
 from .elfmod import Module
 from .workspace import identifier
@@ -122,13 +122,14 @@ def materialize(dev, cfg, *, baseline=False, evidence=None):
         inferred = source_infer.infer(dev, options, files, read)
         spec = options.get("focaltech", {})
         if spec.get("tests") or spec.get("short_read"):
+            ft = adapters.load("focaltech")
             tc = toolchain(dev, cfg)
             (dev.work/"tmp").mkdir(parents=True, exist_ok=True)
         if spec.get("tests"):
-            inferred["tests"] = focaltech.select_tests(
+            inferred["tests"] = ft.select_tests(
                 dev, spec, read, files, lambda path, src: compile_sources(path, src, tc)[0])
         if name := spec.get("short_read"):
-            inferred["short_read"] = focaltech.short_read(
+            inferred["short_read"] = ft.short_read(
                 dev, name, files, lambda path, src: compile_sources(path, src, tc)[0])
         if evidence is not None:
             evidence["inferred"] = inferred
@@ -485,7 +486,8 @@ def compare(dev, cfg, files, objects):
             raise ConfigError("chip proof requires the pinned state linker")
         state["chip"] = source_infer.verify_chip(link, spec, objects, units, data, origin, table, addresses)
         if spec.get("flash"):
-            state["firmware"] = focaltech.verify(link, cfg["infer"], objects, units, data, origin, table, addresses)
+            ft = adapters.load("focaltech")
+            state["firmware"] = ft.verify(link, cfg["infer"], objects, units, data, origin, table, addresses)
     rows = coverage(selected, units)
     return dict(stock_sha256=build.digest(dev.stock_kernel), patterns=patterns, units=units,
                 functions=rows, notifier=registration, state_link=state, imports=sorted(imports-defined),
