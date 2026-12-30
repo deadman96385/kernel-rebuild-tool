@@ -35,13 +35,24 @@ A raw comparison is misleading. One function of another length moves everything 
 
 | Output | Use |
 |---|---|
-| Shared causes, `arm64-causes.tsv` | The same change in several functions. Start here. A flag bit or field offset usually means one header |
+| Patterns, `arm64-patterns.tsv` | The same change in several functions. Start here, see below |
+| Text, `arm64-text.tsv` | Texts of only one kernel, or changed ones, and the functions that use them. `--search REPO@REV` looks for the stock texts in a Git source |
+| Other shared causes, `arm64-causes.tsv` | Several functions that use another symbol or bit |
 | `arm64-functions.tsv` | What still differs, with its source file. `~` marks a guess from neighbouring functions |
 | `arm64-data.tsv` | Tables and initializers. `line` rows only have another line number |
 | `arm64-moves.tsv` | Where addresses start to move. The first row is the first length or order problem |
 | `--show FUNCTION` | One function as a diff with symbols in place of addresses |
 
-Format strings are evidence too. Several functions that print `0x%lx` in stock and `0x%pK` in the build point to another revision of the driver.
+For functions of another length, and those with changed code, the columns `only_stock` and `only_built` list the calls, texts and data of one side. When these are equal they list instructions, marked `code`. `ldrb w, [x, #0x38]` only in the build is one more read of that field.
+
+| Pattern | Likely reason |
+|---|---|
+| `lines` | Line numbers. All are shifted by one distance, so look above the first line that is named |
+| `fields` | A structure has another size or order. The lowest offset is the first field that is known to move |
+| `flag` | One bit that is set on one side only, as in an option of a call or a register |
+| `type` | Another CFI type hash. Compare the prototype of the callback |
+| `text` | The same edit in several texts, such as `%lx` to `%pK`. It points to another revision of the driver |
+| `number` | Anything else, with no known reason |
 
 | Status | Meaning |
 |---|---|
@@ -66,7 +77,29 @@ How an address is settled:
 
 Only `tool image_diff` decides whether the kernel equals stock.
 
-## 4. Protect the machine
+## 4. Find the right version of a file
+
+```
+tool arm64_versions drivers/scsi/ufs/ufshcd.c --repo reference/caf-history.git@--all --repo reference/r3-stable.git@--all
+```
+
+This builds each distinct version of the file with the recorded command and ranks them. There is no kernel link, so a file takes 5 to 30 seconds. Nothing is written to the source, the output or the Git repositories, and nothing is downloaded.
+
+A file built alone never equals an LTO kernel, because the full link also inlines code of other files. Do not compare it with stock directly. The tool compares changes: does going from the current file to a version change a function as going from the built kernel to stock does?
+
+| Result | Meaning |
+|---|---|
+| `explained` | The same instructions, calls and texts come and go. Registers and order are not compared |
+| `closer` | Part of the change. The rest may come from another commit or file |
+| `breaks` | The version changes a function that matches now |
+| `wrong` | The version changes the function in another way |
+| `gone` | The version has no such function, or it is inlined |
+
+- `Not explained` names helpers that come from other files. Try those files next.
+- Versions that need other headers fail to build, or are built with the headers beside them. Neither rules a version out.
+- An unmatched version can be right when several commits are missing. Take the best one, build, and run it again.
+
+## 5. Protect the machine
 
 An LTO link needs over 10 GB. Two at once stopped WSL on the GEM.
 

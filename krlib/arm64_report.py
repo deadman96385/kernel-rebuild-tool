@@ -13,12 +13,12 @@ import json
 import multiprocessing
 from pathlib import Path
 
-from . import arm64_aligned, arm64_calls, arm64_debug, arm64_drift, arm64_exports, arm64_image, arm64_source, patch_series, stock
+from . import arm64_aligned, arm64_calls, arm64_debug, arm64_drift, arm64_exports, arm64_image, arm64_patterns, arm64_source, arm64_versions, patch_series, stock
 from .config import ConfigError, Device
 
 WORKERS = 4                                                # leaves room for a running link
 OPEN = ("different", "size", "absent", "unsure", "repeated")
-FUNCTIONS = "status symbol source size delta words unsure reason kinds first stock trial stock_offset trial_offset".split()
+FUNCTIONS = "status symbol source size delta words unsure reason kinds first stock trial stock_offset trial_offset only_stock only_built".split()
 DATA = "status symbol source size delta words unsure first reason stock trial stock_offset trial_offset".split()
 
 
@@ -66,9 +66,28 @@ def quiet(function, dev):
     return value, out.getvalue()
 
 
+def instructions(a, b, readers, name):
+    """Instructions of one side only, for a function that uses the same names on both."""
+    try:
+        x, y = (arm64_versions.linked(i, r, name) for i, r in zip((a, b), readers))
+    except ConfigError:
+        return {}, {}                                      # no capstone
+    return [Counter({"code "+k: n for k, n in side.items()}) for side in (x-y, y-x)]
+
+
 def _functions(dev, part, parts):
     a, b = arm64_image.pair(dev)
-    return list(arm64_aligned.functions(a, b, part, parts))
+    readers = arm64_aligned.Reader(a), arm64_aligned.Reader(b)
+    result = []
+    for row, places in arm64_aligned.functions(a, b, part, parts):
+        if row["status"] == "size" or row["status"] == "different" and any(p[1] == "code" for p in places):
+            sides = arm64_patterns.explain(a, b, int(row["stock_offset"], 16), row["size"], int(row["trial_offset"], 16),
+                                           row["size"]+row.get("delta", 0), *readers)
+            if not any(sides) and row["symbol"] in a.unique and row["symbol"] in b.unique:
+                sides = instructions(a, b, readers, row["symbol"])
+            row.update(zip(("only_stock", "only_built"), map(arm64_patterns.named, sides)))
+        result.append((row, places))
+    return result
 
 
 def _data(dev):
@@ -117,7 +136,7 @@ def change(old, new):
     return sorted(old.keys()-new.keys()), sorted(new.keys()-old.keys())
 
 
-def summarize(dev, parts, previous=None):
+def summarize(dev, parts, previous=None, search=()):
     rows, calls, tables, (data, moved, tally), (exports, export_text) = parts
     a, b = arm64_image.pair(dev)
     owner = sources(a)
@@ -140,6 +159,13 @@ def summarize(dev, parts, previous=None):
     stock.write(dev.reports/"arm64-data.tsv", sorted(data, key=lambda r: (r["status"], -r.get("words", 0), r["symbol"])), DATA)
     stock.write(dev.reports/"arm64-moves.tsv", moved, "stock_offset after symbol change shift".split())
     stock.write(dev.reports/"arm64-causes.tsv", causes, "functions kind stock trial files names".split())
+    patterns = arm64_patterns.patterns(found, {r["symbol"]: int(r["stock_offset"], 16) for r in functions}, owner)
+    stock.write(dev.reports/"arm64-patterns.tsv", patterns, "functions places pattern change detail files names".split())
+    texts = arm64_patterns.missing(a, b, left, found)
+    for place in search:
+        repo, _, rev = place.partition("@")
+        arm64_patterns.search(repo, rev or "HEAD", texts)
+    stock.write(dev.reports/"arm64-text.tsv", texts, "status text built functions found".split())
     files = defaultdict(Counter)
     for row in left:
         if row["status"] not in ("unsure", "repeated"):
@@ -148,7 +174,10 @@ def summarize(dev, parts, previous=None):
     result = dict(image=str(dev.out/"arch/arm64/boot/Image"), identical=a.data == b.data,
                   functions=Counter(r["status"] for r in functions), data=Counter(r["status"] for r in data),
                   compared=tally, reasons=Counter(r.get("reason") or "?" for r in left if r["status"] == "unsure"),
-                  exports_equal=exports, causes=causes[:40],
+                  exports_equal=exports, causes=causes[:40], patterns=patterns[:40],
+                  texts=Counter(t["status"] for t in texts), texts_found=sum(bool(t.get("found")) for t in texts),
+                  explained=sum(r["status"] == "size" and any(p and not p.startswith("code ") for p in (r.get("only_stock"), r.get("only_built")))
+                                for r in functions),
                   files=[dict(file=f, **c) for f, c in sorted(files.items(), key=lambda i: (-sum(i[1].values()), i[0]))],
                   open=states)
     if previous:
@@ -180,10 +209,21 @@ def lines(result, data, moved, limit=12):
         for name in ("gained", "lost"):
             if result[name]:
                 yield f"  {name}: "+", ".join(result[name][:limit])+(" ..." if len(result[name]) > limit else "")
-    if result["causes"]:
-        yield "Shared causes, most functions first:"
-        for c in result["causes"][:limit]:
+    if result["patterns"]:
+        yield "Patterns, most functions first:"
+        for p in result["patterns"][:limit]:
+            yield f"  {p['functions']:4} functions  {p['pattern']:6} {p['change'][:60]}  {p['detail'][:130]}  {p['files'][:80]}"
+    causes = [c for c in result["causes"] if c["kind"] not in ("value", "field", "string")]
+    if causes:
+        yield "Other shared causes:"
+        for c in causes[:limit]:
             yield f"  {c['functions']:4} functions  {c['kind']:6} stock {c['stock']}, built {c['trial']}  {c['files'][:110]}"
+    if n["size"]:
+        yield (f"Other length: {result['explained']:,} of {n['size']:,} use other calls, texts or data, the rest other instructions. "
+               "See only_stock and only_built in arm64-functions.tsv.")
+    if result["texts"]:
+        yield ("Text: "+", ".join(f"{c} {s}" for s, c in result["texts"].items()) +
+               f". {result['texts_found']} found in the searched sources. See arm64-text.tsv.")
     if result["files"]:
         yield "Source files with the most open functions:"
         for f in result["files"][:limit]:
@@ -241,6 +281,8 @@ def main(argv=None):
     p.add_argument("device")
     p.add_argument("--since", type=Path, metavar="REPORT", help="arm64-report.json of an earlier build, to list gains and losses. A trial uses its parent")
     p.add_argument("--show", metavar="FUNCTION", help="print one function as a symbolic diff instead")
+    p.add_argument("--search", action="append", default=[], metavar="REPO[@REV]",
+                   help="look for missing stock texts in this Git source. Repeatable")
     p.add_argument("--limit", type=int, default=12, help="rows per list")
     args = p.parse_args(argv)
     dev = Device(args.device)
@@ -251,7 +293,7 @@ def main(argv=None):
     if not args.since and dev.trial:
         args.since = patch_series.parent_report(dev, "arm64-report.json")
     previous = json.loads(args.since.read_text(encoding="utf-8")) if args.since else None
-    result, data, moved = summarize(dev, gather(dev), previous)
+    result, data, moved = summarize(dev, gather(dev), previous, args.search)
     print("\n".join(lines(result, data, moved, args.limit)))
     print(f"Details: {dev.reports}/arm64-*.tsv. These are leads, `tool image_diff` is the check.")
 
