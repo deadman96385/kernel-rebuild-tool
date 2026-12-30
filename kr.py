@@ -135,6 +135,16 @@ def cmd_facts(dev, args):
         print(f"\nFind the base source by commit {facts['source_commit']} before looking at version tags.")
 
 
+def debug_flags(config, make):
+    """Debug information can change LTO code, so a lower level than stock is not free."""
+    level = [f for a in make if "FLAGS" in a.partition("=")[0] for f in a.partition("=")[2].split()
+             if re.fullmatch(r"-g(\d|-?gdb\d?|line-tables-only|mlt)?", f)]
+    if level and level[-1] in ("-g0", "-g1", "-gline-tables-only", "-gmlt") and b"CONFIG_DEBUG_INFO=y" in config.splitlines():
+        return (f"{level[-1]} is set while stock has CONFIG_DEBUG_INFO. Links are faster, but some functions can differ only for "
+                "this reason. Confirm the last open functions with full debug information")
+    return None
+
+
 def cmd_doctor(dev, args):
     bad = []
 
@@ -162,6 +172,8 @@ def cmd_doctor(dev, args):
         check(not drift, f"kernel config equals stock ({len(a)} lines)",
               f"{len(drift)} lines differ, e.g. {drift[:3]}. Usually a different compiler or missing host tool")
     if dev.stock_kernel:
+        if advice := debug_flags(want, dev.make()):
+            print("note  "+advice)
         row = toolchain.status(dev, using=toolchain.built(dev.out))
         check(row["result"] == "match", f"base compiler matches stock: {row['stock']}",
               f"base was built with {row['using']}. Broad commands stay blocked, see references/compiler.md")

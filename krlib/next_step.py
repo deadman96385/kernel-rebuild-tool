@@ -116,6 +116,24 @@ def censuses(dev):
     return sorted(paths, key=lambda p: -p.stat().st_mtime)
 
 
+def kernel_steps(dev):
+    """State of the built-in code of an ARM64 kernel."""
+    path = dev.reports/"arm64-report.json"
+    image = dev.out/"arch/arm64/boot/Image"
+    if not image.is_file():
+        return
+    if not path.is_file() or path.stat().st_mtime < image.stat().st_mtime:
+        yield "The built kernel was not compared yet. Run `tool arm64_report`.", []
+        return
+    left = Counter(json.loads(path.read_text(encoding="utf-8"))["open"].values())
+    if left:
+        yield (f"{sum(left.values()):,} built-in functions are open.",
+               ["  ".join(f"{n:,} {s}" for s, n in left.most_common()),
+                "Start with arm64-causes.tsv, one change there can close several. `unsure` is a limit of the comparison."])
+    else:
+        yield "No built-in function is open. Confirm with `tool image_diff`.", []
+
+
 def steps(dev, run=None):
     """Yield (title, details). The first entry is what to do now."""
     if not (dev.reports/"modules.tsv").is_file():
@@ -140,6 +158,8 @@ def steps(dev, run=None):
     elif not censuses(dev):
         yield "Run `sweep` with every donor before touching a single module.", []
 
+    if dev.arch == "arm64" and dev.stock_kernel:
+        yield from kernel_steps(dev)
     paths = censuses(dev)
     if run:
         paths = [p for p in paths if p.parent.name == run]
