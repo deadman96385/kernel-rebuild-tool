@@ -17,15 +17,23 @@ From Windows, call it through WSL with `/mnt/c/...` paths.
 
 A device folder holds `device.toml`, plus what the tool writes: `reports/`, `STATUS.md` and `modules/` (one recipe and at most one patch per module). Corrected shared headers go in `include/<donor name>/`. Large files go in `work`.
 
+## Choose your path
+
+| Target | When to use | Golden-path commands | Guide |
+| --- | --- | --- | --- |
+| **GKI / Vendor Modules** | Modern Android (5.10–6.12+) with `.ko` modules in `vendor_boot` / `vendor_dlkm` | `init` → `facts` → `doctor` → `sweep` → `edit`/`try`/`adopt` → `assemble`/`release-check` | Phases 1–7 below |
+| **Whole ARM64 Kernel** | Built-in ARM64 drivers, Clang LTO/CFI | `init` → `facts` → `doctor` → `tool patch_series` → `tool kernel_report` → `tool source_versions` → `tool image_diff` | [arm64-kernel.md](references/arm64-kernel.md) |
+| **Legacy ARM32 Kernel** | Legacy 32-bit ARM with built-in drivers or block OTAs | `import-ota` → `facts` → `doctor` → `builtins`/`recover`/`profile-corpus` (or `kr.py legacy`) | [whole-kernel.md](references/whole-kernel.md) |
+
+Use `--json` on `init`, `facts`, `next`, `doctor`, `leads`, `status`, and `compare` for machine-readable output. Run `kr.py tool` for the categorized tool list.
+
 ## Phases
 
-Run `next` at the start of a session, after each batch and after a context reset. It reads the reports, groups what is open by cause and names the next command.
-
-If drivers are built into the kernel image, as on most legacy ARM devices, follow [whole-kernel.md](references/whole-kernel.md) instead of phases 4 and 5. For an ARM64 kernel image follow [arm64-kernel.md](references/arm64-kernel.md). The compiler gate below applies to all of them.
+Run `next` (or `next --json`) at the start of a session, after each batch and after a context reset. It reads the reports, groups what is open by cause and names the next command.
 
 Do them in order. Each gate exists because skipping it cost hours in the past.
 
-**1. Facts.** Copy `device.example.toml` and set `[stock]`. Run `facts`. Check for an embedded config, compiler and Git suffix. Older banners can omit the commit. Use `/proc/modules` (`stock.loaded`) when available to distinguish loaded modules from packaged ones. Search for donors as described in [finding-donors.md](references/finding-donors.md). Start with the same SoC, kernel branch and board parts. List the base kernel as the last donor, since vendors also ship upstream modules.
+**1. Facts.** Run `kr.py -d <device>/device.toml init <dump_dir>` (or copy `device.example.toml` and set `[stock]`). `import-ota` supports both legacy block OTAs and modern A/B `payload.bin` OTAs; `image.py` reads Android boot v0–v4, `vendor_boot`, and gzip/LZ4/XZ/ZSTD kernels. Run `facts`. Check for an embedded config, compiler and Git suffix. Older banners can omit the commit. Use `/proc/modules` (`stock.loaded`) when available to distinguish loaded modules from packaged ones. Search for donors as described in [finding-donors.md](references/finding-donors.md). Start with the same SoC, kernel branch and board parts. List the base kernel as the last donor, since vendors also ship upstream modules.
 
 **1a. Source layout.** Read [workspaces.md](references/workspaces.md). Group donors by release and record each project, full Git revision, native mount and role. Run `layout` before making placement decisions. Use manifests, Kleaf, Kbuild, stock compiler paths and sibling trees as evidence. A reused module keeps its original subsystem path. Place reconstructed sources beside their subsystem peers. Never invent a device-wide driver directory. Keep product names in genuine board configuration, board DTS and device-specific code.
 
@@ -56,7 +64,7 @@ When a module resists, change the method, not the goal:
 5. With no source at all, reconstruct the module from the stock binary, starting from the closest sibling driver. Use its strings, symbols, tables, device tree nodes and imports.
 6. If the C is equal in meaning but the bytes are not, look at declaration order, types, inlining, options and compiler flags.
 
-Write what was tried and the exact remaining difference in `notes/NAME.md`. If an approach is exhausted, work on another open module and return with a fresh approach. It stays open. If something only the user can supply is missing, ask for that one thing and continue with the other modules.
+Write what was tried and the exact remaining difference in `notes/NAME.md`. **Rotation guardrail:** if 3 distinct hypotheses on a single module fail to close the diff, stop iterating on it, record the exact remaining diff and hypotheses tried in `notes/NAME.md`, and rotate to the next open module. Batch any missing proprietary blobs or user-only inputs into one concise question while continuing with the other modules.
 
 **7. Source release.** Keep recovery records, scripts and isolated trial files outside all release projects. Run `placement` and `dependencies` throughout recovery. Check original labels, shared headers, Kconfig, per-object flags, providers and every shipped input. Resolve conflicts explicitly. Do not satisfy a release build with the stock provider tables used by isolated trials.
 

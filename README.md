@@ -18,25 +18,21 @@ On Linux or WSL2 with Python 3.10+, compare two ARM or ARM64 modules from the re
 ```sh
 python3 -m venv .venv
 . .venv/bin/activate
-python3 -m pip install -r requirements.txt
-python3 kr.py compare stock/driver.ko rebuilt/driver.ko
+python3 -m pip install -e ".[modern]"
+kr compare stock/driver.ko rebuilt/driver.ko
 ```
 
-Add `--json` for per-function details. A match returns exit code 0. A difference returns 1.
+(Or install `requirements.txt` and invoke `python3 kr.py` directly.) Add `--json` for machine-readable output on `compare`, `init`, `facts`, `next`, `doctor`, `leads`, and `status`. A match returns exit code 0. A difference returns 1.
 
 Full builds need Git, Make, `patch`, a kernel toolchain, and tens of gigabytes on a Linux filesystem. Avoid spaces in build paths. Use trusted donors since build rules execute code.
 
 ```sh
 device="$HOME/kernel-projects/my-device"
-mkdir -p "$device"
-cp device.example.toml "$device/device.toml"
+kr -d "$device/device.toml" init /path/to/extracted-firmware
+kr -d "$device/device.toml" facts
 ```
 
-In the copied [template](device.example.toml), point `stock.modules` at extracted `.ko` files grouped by partition. Set `stock.kernel` to an extracted `Image` or `zImage`, or omit it. Relative paths resolve under `work`. Keep captures private.
-
-```sh
-python3 kr.py -d "$device/device.toml" facts
-```
+Or copy [device.example.toml](device.example.toml) manually. `import-ota` supports both legacy block OTAs and modern A/B `payload.bin` OTAs; kernel extraction supports Android boot headers v0–v4, `vendor_boot`, and gzip/LZ4/XZ/ZSTD compression. See [krlib/README.md](krlib/README.md) for the codebase architecture map.
 
 Use `reports/facts.json` and `reports/modules.tsv` to [find donors](references/finding-donors.md). Pin their Git revisions and build the base kernel before running `doctor`.
 
@@ -46,7 +42,7 @@ Run `python3 kr.py -d DEVICE.toml COMMAND`. Append `--help` to any command for o
 
 | Commands | Purpose |
 | --- | --- |
-| `import-ota`, `compare-kernel` | Import a legacy ARM block update or compare Linux payloads and appended device trees. |
+| `init`, `import-ota`, `compare-kernel` | Scaffold `device.toml` from a firmware dump, import a block or A/B `payload.bin` OTA, or compare Linux payloads and appended device trees. |
 | `builtins`, `builtin-edit`, `native WORKSPACE --builtins` | Locate built-in symbols, edit private copies of pinned source files and compare a fresh kernel build. |
 | `recover NAME`, `recover --discover`, `recover --missing-from IMAGE` | Infer ARM callback C, compile twice and verify against stock. Add `--check` to replay saved results. |
 | `next` | Read the reports, group what is open by cause, and name the next command. |
