@@ -17,7 +17,15 @@ kr driver battery
 kr driver s1
 ```
 
-The importer accepts a full Android block OTA ZIP or the exact tar member in `firmware.member`, including a single plaintext IMaH chunk. The example pins the archive digest. It reads the v0–v2 Android kernel field, splits gzip ARM zImage and appended DTBs, validates each tree with dtc, and reads Android DTBO tables. It reconstructs one temporary partition at a time using full v2–v4 new, zero and erase operations, supporting plain or Brotli data. Allow space under work for one temporary partition. Incremental transfers and encrypted containers are unsupported. It reads ext filesystems through debugfs without mounting or executing package contents.
+The importer accepts a full Android block OTA ZIP or the exact tar member in `firmware.member`, including a single plaintext IMaH chunk. The example pins the archive digest. It reads the v0–v2 Android kernel field, splits gzip ARM zImage and appended DTBs, validates each tree with dtc, and reads Android DTBO tables. It reconstructs one temporary partition at a time using full v2–v4 new, zero and erase operations, supporting plain or Brotli data. Allow space under work for one temporary partition. Incremental transfers and encrypted containers are unsupported. It detects the filesystem of each partition and never mounts it or executes package contents:
+
+| Filesystem | Program | Ubuntu package |
+| --- | --- | --- |
+| ext2/3/4 | `debugfs` | `e2fsprogs` |
+| EROFS | `fsck.erofs` 1.5 or later, else `extract.erofs` | `erofs-utils` (22.04 has 1.4, which cannot extract) |
+| SquashFS | `unsquashfs` | `squashfs-tools` |
+
+EROFS and SquashFS partitions are extracted whole for a moment, so allow space under work for their full contents too. A/B updates read `vendor_dlkm`, `vendor` and `system` by default. List others, such as `system_dlkm`, in `firmware.partitions`.
 
 `work/stock/inventory.json` records hashes, board candidates and skipped module symlinks. Board strings alone cannot identify the tree selected at boot. The importer searches the conventional lib/modules directories of the listed partitions. It refuses to replace a capture. Rerun `kr facts` to refresh reports. For old modules without a modinfo name the tool checks the ARM module header. Use the stem in `reports/modules.tsv` for donor searches. The file column preserves packaging names.
 

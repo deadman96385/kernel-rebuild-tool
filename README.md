@@ -32,7 +32,7 @@ kr -d "$device/device.toml" init /path/to/extracted-firmware
 kr -d "$device/device.toml" facts
 ```
 
-Or copy [device.example.toml](device.example.toml) manually. `import-ota` supports both legacy block OTAs and modern A/B `payload.bin` OTAs; kernel extraction supports Android boot headers v0–v4, `vendor_boot`, and gzip/LZ4/XZ/ZSTD compression. See [krlib/README.md](krlib/README.md) for the codebase architecture map.
+Or copy [device.example.toml](device.example.toml) manually. `import-ota` supports both legacy block OTAs and modern A/B `payload.bin` OTAs; module partitions may be ext2/3/4, EROFS (needs erofs-utils 1.5 or later) or SquashFS; kernel extraction supports Android boot headers v0–v4, `vendor_boot`, and gzip/LZ4/XZ/ZSTD compression. See [krlib/README.md](krlib/README.md) for the codebase architecture map.
 
 Use `reports/facts.json` and `reports/modules.tsv` to [find donors](references/finding-donors.md). Pin their Git revisions and build the base kernel before running `doctor`.
 

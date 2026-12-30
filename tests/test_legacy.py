@@ -869,7 +869,7 @@ dispatch:
             z.writestr("vendor.new.dat.br", brotli.compress(data[4096:]+data[:4096], quality=2))
             ota.partition(z, "vendor", self.root/"out.img")
         result = ota.modules(self.root/"out.img", self.dev.stock/"vendor")
-        self.assertEqual(result, dict(modules=1, symlinks_skipped=["lib/modules/alias.ko"]))
+        self.assertEqual(result, dict(filesystem="ext", modules=1, symlinks_skipped=["lib/modules/alias.ko"]))
         rows, _, _ = stock.inventory(self.dev)
         self.assertEqual(rows[0]["stem"], "original")
         self.assertEqual(plan.inventory(self.dev)["original"]["files"], ["vendor/lib/modules/packaged.ko"])

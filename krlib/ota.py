@@ -2,8 +2,11 @@
 from contextlib import contextmanager
 from hashlib import sha256
 import json
-from pathlib import Path
+import os
+from pathlib import Path, PurePosixPath
 import re
+import shutil
+import stat
 import struct
 import subprocess
 import tarfile
@@ -120,10 +123,67 @@ def partition(ota, name, image):
             raise ConfigError(f"short data for {name}")
 
 
+MODULE_PATHS = ("/lib/modules", "/system/lib/modules", "/vendor/lib/modules")
+TOOL_PATHS = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+
+def filesystem(image):
+    """The filesystem of a raw partition, from its superblock."""
+    with image.open("rb") as stream:
+        head = stream.read(1024+58)
+    if head[:4] == b"hsqs":
+        return "squashfs"
+    if head[1024:1028] == b"\xe2\xe1\xf5\xe0":              # 0xe0f5e1e2
+        return "erofs"
+    if head[1080:1082] == b"\x53\xef":
+        return "ext"
+    raise ConfigError(f"unknown partition filesystem, expected ext2/3/4, EROFS or SquashFS "
+                      f"(starts with {head[:4].hex()}, superblock {head[1024:1028].hex()})")
+
+
+def tool(name):
+    return shutil.which(name, path=os.pathsep.join((os.environ.get("PATH", ""), TOOL_PATHS)))
+
+
+def run(command):
+    # Some of these programs report a failure on standard output.
+    result = subprocess.run(command, capture_output=True, env={**os.environ, "LC_ALL": "C"})
+    if result.returncode:
+        text = (result.stderr+result.stdout).decode(errors="replace").strip()
+        raise ConfigError(f"{Path(command[0]).name} failed ({result.returncode}): {text[-500:]}")
+
+
+def unpack(image, kind, folder):
+    """Extract a whole EROFS or SquashFS image below a new folder and return its root directory."""
+    root = folder/"root"
+    if kind == "squashfs":
+        if not (program := tool("unsquashfs")):
+            raise ConfigError("this partition is SquashFS, install squashfs-tools for unsquashfs")
+        run([program, "-no-progress", "-no-xattrs", "-d", str(root), str(image)])
+        return root
+    fsck = tool("fsck.erofs")
+    if fsck:
+        # Version 1.4 has an --extract that only checks the data. Later ones take a folder.
+        usage = subprocess.run([fsck, "--help"], capture_output=True)
+        if re.search(rb"--extract(=|\[=)", usage.stdout+usage.stderr):
+            run([fsck, f"--extract={root}", str(image)])
+            return root
+    if program := tool("extract.erofs"):
+        # It names the root after the image and keeps ownership lists in config.
+        run([program, "-i", str(image), "-x", "-o", str(root)])
+        found = [p for p in root.iterdir() if p.is_dir() and not p.is_symlink() and p.name != "config"]
+        if len(found) != 1:
+            raise ConfigError("extract.erofs did not write one root directory")
+        return found[0]
+    raise ConfigError("this partition is EROFS, "+(f"but {fsck} is too old to extract files. Install" if fsck else "install")
+                      + " erofs-utils 1.5 or later for fsck.erofs, or put extract.erofs in PATH")
+
+
 def debugfs(image, cmd, optional=False):
     """Only fixed paths or numeric inode references go to the read-only reader."""
-    result = subprocess.run(["debugfs", "-R", cmd, str(image)], capture_output=True,
-                            env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"})
+    if not (program := tool("debugfs")):
+        raise ConfigError("this partition is ext2/3/4, install e2fsprogs for debugfs")
+    result = subprocess.run([program, "-R", cmd, str(image)], capture_output=True, env={"PATH": TOOL_PATHS, "LC_ALL": "C"})
     errors = result.stderr.decode(errors="replace").splitlines()
     if errors and errors[0].startswith("debugfs "):
         errors.pop(0)
@@ -134,8 +194,30 @@ def debugfs(image, cmd, optional=False):
     return result.stdout
 
 
-def modules(image, dest):
-    pending = [(path, Path(path[1:])) for path in ("/lib/modules", "/system/lib/modules", "/vendor/lib/modules")]
+def entry(name):
+    if not re.fullmatch(r"[\w.+-]+", name):
+        raise ConfigError(f"unexpected module directory entry {name!r}")
+    return name
+
+
+def wanted(name):
+    return name.endswith(".ko") or name.startswith("modules.")
+
+
+def store(dest, rel, size, read):
+    # depmod leaves empty modules.* lists, but an empty module is damage.
+    if not (0 if rel.suffix != ".ko" else 1) <= size <= 128 << 20:
+        raise ConfigError(f"invalid module file size: {rel}")
+    data = read()
+    if len(data) != size:
+        raise ConfigError(f"short read of {rel}")
+    (dest/rel).parent.mkdir(parents=True, exist_ok=True)
+    with (dest/rel).open("xb") as out:
+        out.write(data)
+
+
+def ext_modules(image, dest):
+    pending = [(path, Path(path[1:])) for path in MODULE_PATHS]
     seen, links = set(), []
     while pending:
         source, folder = pending.pop()
@@ -146,24 +228,68 @@ def modules(image, dest):
             if name in (".", "..") or ino == "0":
                 continue
             ref = f"<{int(ino)}>"
-            if not re.fullmatch(r"[\w.+-]+", name):
-                raise ConfigError(f"unexpected module directory entry {name!r}")
-            rel = folder/name
+            rel = folder/entry(name)
             if mode.startswith("04") and ref not in seen:
                 seen.add(ref)
                 pending.append((ref, rel))
             elif mode.startswith("12") and name.endswith(".ko"):
                 links.append(str(rel))
-            elif mode.startswith("10") and (name.endswith(".ko") or name.startswith("modules.")):
-                if not 0 < int(size) <= 128 << 20:
-                    raise ConfigError(f"invalid module file size: {rel}")
-                data = debugfs(image, "cat "+ref)
-                if len(data) != int(size):
-                    raise ConfigError(f"short read of {rel}")
-                (dest/folder).mkdir(parents=True, exist_ok=True)
-                with (dest/rel).open("xb") as out:
-                    out.write(data)
-    return dict(modules=sum(1 for p in dest.rglob("*.ko")), symlinks_skipped=links)
+            elif mode.startswith("10") and wanted(name):
+                store(dest, rel, int(size), lambda: debugfs(image, "cat "+ref))
+    return links
+
+
+def inside(root, path):
+    """Follow the links of an extracted tree as the partition would, or None when they leave it or lead nowhere."""
+    todo, done = list(reversed(PurePosixPath(path).parts[1:])), []
+    hops = 0
+    while todo:
+        part = todo.pop()
+        if part == "..":
+            done = done[:-1]
+            continue
+        here = root.joinpath(*done, part)
+        if here.is_symlink():
+            target = PurePosixPath(os.readlink(here))
+            hops += 1
+            if hops > 40:
+                return None
+            if target.is_absolute():
+                done, target = [], target.relative_to("/")
+            todo += reversed(target.parts)
+        elif here.is_dir():
+            done.append(part)
+        else:
+            return None
+    return root.joinpath(*done)
+
+
+def tree_modules(root, dest):
+    """The same selection from an extracted tree. A link in it is never opened, since it could point at the host."""
+    pending = [(found, Path(path[1:])) for path in MODULE_PATHS if (found := inside(root, path))]
+    seen, links = set(), []
+    while pending:
+        source, folder = pending.pop()
+        for item in sorted(source.iterdir()):
+            rel, status = folder/entry(item.name), item.lstat()
+            if stat.S_ISDIR(status.st_mode) and item not in seen:
+                seen.add(item)
+                pending.append((item, rel))
+            elif stat.S_ISLNK(status.st_mode) and item.name.endswith(".ko"):
+                links.append(str(rel))
+            elif stat.S_ISREG(status.st_mode) and wanted(item.name):
+                store(dest, rel, status.st_size, item.read_bytes)
+    return links
+
+
+def modules(image, dest):
+    kind = filesystem(image)
+    if kind == "ext":
+        links = ext_modules(image, dest)
+    else:
+        with tempfile.TemporaryDirectory(dir=image.parent) as tmp:
+            links = tree_modules(unpack(image, kind, Path(tmp)), dest)
+    return dict(filesystem=kind, modules=sum(1 for p in dest.rglob("*.ko")), symlinks_skipped=links)
 
 
 def tree(dest, rel, blob):
@@ -218,7 +344,7 @@ def extract(ota, dest, partitions):
 
 
 def extract_payload(stream, dest, partitions, kernel_name="Image"):
-    """Extract kernel, DTBs/DTBOs, and ext4 module partitions from an A/B payload.bin stream."""
+    """Extract kernel, DTBs/DTBOs, and module partitions from an A/B payload.bin stream."""
     from . import image, payload
     block_size, data_offset, parts = payload.parse_manifest(stream)
     if "boot" not in parts:

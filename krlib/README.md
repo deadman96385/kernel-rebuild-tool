@@ -8,7 +8,7 @@
 - `elfmod.py` — relocation- and address-normalized `.ko` comparison (ARM & ARM64)
 - `toolchain.py` — compiler identification (`.comment` + banner), compiler gate, `compiler-trial`
 - `image.py` — Android boot image (v0–v4), `vendor_boot`, zImage/DTB splitting, gzip/LZ4/XZ/ZSTD unpack
-- `ota.py` — full block OTA (`.transfer.list`/`.new.dat.br`) and A/B `payload.bin` extraction
+- `ota.py` — full block OTA (`.transfer.list`/`.new.dat.br`) and A/B `payload.bin` extraction. Reads module partitions as ext2/3/4, EROFS or SquashFS
 - `next_step.py` — report aggregator and next-command recommender
 - `toolbox.py` — categorized discovery and dispatch for `kr.py tool`
 - `init_device.py` — `kr.py init` firmware auto-detection and `device.toml` scaffolding

@@ -21,7 +21,7 @@ jobs:
             clang lld llvm \
             gcc-aarch64-linux-gnu \
             device-tree-compiler \
-            e2fsprogs \
+            e2fsprogs erofs-utils squashfs-tools \
             lz4 zstd xz-utils
 
       - name: Set up Python ${{ matrix.python-version }}
