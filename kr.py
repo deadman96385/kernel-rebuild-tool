@@ -1,55 +1,46 @@
 #!/usr/bin/env python3
-"""kr: rebuild a device's vendor kernel modules from donor source, by evidence.
+"""kr: rebuild a device's stock kernel, built-in drivers and vendor modules from donor source.
 
-  import-ota extract a legacy ARM kernel, DTs and modules from a full block OTA
-  facts     inventory the stock modules and kernel image
-  profile-corpus  count distinct stock functions, map verified work and rank open areas
-  snapshot-corpus    preserve a named summary and stock location inventory
-  compare-corpus     report newly verified and upgraded stock locations
-  explain-filenames  test which linked gains follow from C diagnostic names alone
-  explain-order      rank recurring adjacent ARM instruction order differences
-  recover-policy     reproduce a cpufreq policy byte and its attribute callbacks
-  scan-policy        find stock policy callback pairs for further verification
-  replay-policy      compare bounded ARM policy traces with stock
-  recover-unit       verify a reviewed single-file C reconstruction
-  recover-adc        reconstruct related ADC scaling functions and their registration
-  review-inventory   show a new Kbuild pin only for verified count changes
-  explain-registers  probe recurring callee-save differences in complete C files
-  explain-inline     test filename changes in unverified inline definitions
-  explain-repeated   try previously verified private callbacks in separate rounds
-  probe-module       verify a compiler control outside the published census
-  explain-module-order  group load and store order differences in paired modules
-  explain-module  inspect ARM caller arguments, literals and module source evidence
-  capture-module-sources  recover a source recipe from an existing external module build
+Core workflow (inventory, gates, guidance):
+  init           scaffold device.toml from an extracted firmware directory
+  import-ota     extract a kernel, DTs and modules from an Android OTA (block or payload.bin)
+  facts          inventory the stock modules and kernel image
+  doctor         check that the base kernel, config and compiler match stock (gate 1)
+  compiler-trial measure candidate compilers on a small sample before source work
+  next           read all reports, group what is open by cause and name the next command
+  compare        compare any two .ko files
   compare-kernel compare Linux payloads and any appended ARM trees
-  builtins  inventory linked ARM text or compare it with a rebuilt kernel
-  builtin-edit copy a pinned source file to the private built-in driver tree
-  driver    collect stock ARM driver calls, strings, data references and bindings
-  recover   infer and compile supported built-in callback sources twice, then compare
-  calibrate-arm  compare compiler profiles on pinned donor sources
-  source-trial   build pinned C candidates twice and compare a whole stock driver group
-  link-trial     build private ARM edits in a new pinned Kbuild checkout
-  verify-linked  compare both objects against stock and a linked trial
-  audit-linked   inventory linked controls, global references and module versions
-  audit-controls compare all functions in the linked control objects against both images
-  explain-linked trace store order and local branch differences in imported ARM sources
-  next      read all reports, group what is open by cause and name the next command
-  doctor    check that the base kernel is good enough to start (gate 1)
-  compiler-trial  measure a candidate compiler on a small sample before any source work
-  leads     find source files for modules no donor rule covers
-  sweep     build every module from every donor, compare, rank
-  edit      make a private editable copy of the best candidate
-  try       rebuild one or all edits and compare (seconds)
-  adopt     record a matching build as recipe + patch in modules/
-  compare   compare any two .ko files
-  native    build a pinned donor workspace in a disposable checkout
-  layout    inventory native donor workspaces, build labels and shipped inputs
-  placement resolve native project and package ownership
-  dependencies check module providers and record build labels
-  assemble  create independent local release projects
-  manifest  pin clean local projects in an Android repo manifest
-  release-check verify a fresh checkout, native build and stock comparisons
-  status    regenerate STATUS.md from the last sweep
+
+Vendor modules (Kbuild / Kleaf):
+  sweep          build every module from every donor, compare, rank
+  leads          find source files for modules no donor rule covers
+  edit           make a private editable copy of the best candidate
+  try            rebuild one or all edits and compare (seconds)
+  adopt          record a matching build as recipe + patch in modules/
+  status         regenerate STATUS.md from the last sweep
+
+Whole kernels (ARM64 and ARM):
+  builtins       inventory linked text or compare it with a rebuilt kernel
+  builtin-edit   copy a pinned source file to the private built-in driver tree
+  driver         collect stock ARM driver calls, strings, data references and bindings
+  recover        infer and compile supported built-in callback sources twice, then compare
+  profile-corpus count distinct stock functions, map verified work and rank open areas
+  explain-drift  find causes shared by several open functions in one source file
+  tool [NAME]    list (categorized) or run specialised tools (kernel_report, source_versions, patch_series, image_diff, ...)
+
+Split release repositories:
+  layout         inventory native donor workspaces, build labels and shipped inputs
+  native         build a pinned donor workspace in a disposable checkout
+  placement      resolve native project and package ownership
+  dependencies   check module providers and record build labels
+  assemble       create independent local release projects
+  manifest       pin clean local projects in an Android repo manifest
+  release-check  verify a fresh checkout, native build and stock comparisons
+
+Utilities & legacy ARM recovery:
+  split-config   move experiment recipes from device.toml to experiments/
+  scratch        create, list or run a one-off investigation script
+  legacy         list or run legacy ARM32 corpus/policy/calibration commands
 """
 import argparse
 from collections import Counter, defaultdict
@@ -146,12 +137,21 @@ def debug_flags(config, make):
 
 
 def cmd_doctor(dev, args):
-    bad = []
+    bad, checks, notes = [], [], []
+    as_json = getattr(args, "json", False)
 
     def check(ok, text, fix=""):
-        print(("ok    " if ok else "FAIL  ")+text+("" if ok or not fix else f"\n      -> {fix}"))
+        checks.append(dict(ok=bool(ok), text=text, fix="" if ok else fix))
+        if not as_json:
+            print(("ok    " if ok else "FAIL  ")+text+("" if ok or not fix else f"\n      -> {fix}"))
         if not ok:
             bad.append(text)
+
+    def note(text):
+        notes.append(text)
+        if not as_json:
+            print("note  "+text)
+
     try:
         head = git(dev.base, "rev-parse", "HEAD")
         check(head == dev.base_rev, f"base source at {head[:12]}", f"base.rev is {dev.base_rev or 'not set'}")
@@ -173,19 +173,24 @@ def cmd_doctor(dev, args):
               f"{len(drift)} lines differ, e.g. {drift[:3]}. Usually a different compiler or missing host tool")
     if dev.stock_kernel:
         if advice := debug_flags(want, dev.make()):
-            print("note  "+advice)
+            note(advice)
         row = toolchain.status(dev, using=toolchain.built(dev.out))
         check(row["result"] == "match", f"base compiler matches stock: {row['stock']}",
               f"base was built with {row['using']}. Broad commands stay blocked, see references/compiler.md")
         others = [c for c in row["modules"] if c != row["stock"]]
         if others:
-            print("note  some stock modules name another compiler: "+", ".join(f"{c} ({row['modules'][c]})" for c in others[:4]))
+            note("some stock modules name another compiler: "+", ".join(f"{c} ({row['modules'][c]})" for c in others[:4]))
     rows, parsed, _ = stock.inventory(dev)
     if not rows:
         check(bool(want), "stock config available for kernel-only build")
         release_file = dev.out/"include/config/kernel.release"
         check(release_file.is_file() and release_file.read_text().strip() == facts.get("release"),
               f"kernel release equals {facts.get('release')}")
+        if as_json:
+            print(json.dumps(dict(ok=not bad, kernel_only=True, checks=checks, notes=notes), indent=1))
+            if bad:
+                raise SystemExit(1)
+            return
         if bad:
             raise SystemExit(f"{len(bad)} kernel-only checks failed")
         print("Kernel-only checks passed. No module ABI was checked.")
@@ -206,9 +211,14 @@ def cmd_doctor(dev, args):
     check(not wrong, f"{good} stock symbol versions match, {wrong} mismatch", "see reports/symbols.tsv")
     check(not missing, f"{missing} unresolved imports in {'modules seen running' if known else 'any module (stock.loaded not set)'}", "see reports/symbols.tsv")
     if known and counts["other", "unresolved"]:
-        print(f"note  {counts['other', 'unresolved']} unresolved imports in modules not seen running")
+        note(f"{counts['other', 'unresolved']} unresolved imports in modules not seen running")
     if clash:
-        print(f"note  {len(clash)} symbols have several owners and are left out of links: {clash[:4]}")
+        note(f"{len(clash)} symbols have several owners and are left out of links: {clash[:4]}")
+    if as_json:
+        print(json.dumps(dict(ok=not bad, kernel_only=False, checks=checks, notes=notes), indent=1))
+        if bad:
+            raise SystemExit(1)
+        return
     if bad:
         raise SystemExit(f"\n{len(bad)} checks failed. Fix these first, or every comparison inherits the error.")
     print("\nGate 1 passed.")
@@ -474,12 +484,41 @@ def cmd_adopt(dev, args):
         raise SystemExit("not adopted, still open. Only a match or a pure debug-text difference counts: "+", ".join(failed))
 
 
+LEGACY_COMMANDS = (
+    "audit-controls", "audit-linked", "calibrate-arm", "capture-module-sources",
+    "compare-corpus", "explain-filenames", "explain-inline", "explain-linked",
+    "explain-module", "explain-module-order", "explain-order", "explain-registers",
+    "explain-repeated", "link-trial", "probe-module", "recover-adc",
+    "recover-policy", "recover-unit", "replay-policy", "review-inventory",
+    "scan-policy", "snapshot-corpus", "source-trial", "verify-linked",
+)
+
+
+def cmd_legacy(args):
+    if not args.subcommand:
+        print("Legacy ARM32 recovery commands (also accepted at top level for compatibility):")
+        for name in LEGACY_COMMANDS:
+            print(f"  {name}")
+        return
+    if args.subcommand not in LEGACY_COMMANDS:
+        raise ConfigError(f"unknown legacy command {args.subcommand}. Run `kr.py legacy` for the list")
+    forwarded = ["-d", args.device]
+    if args.series_trial:
+        forwarded += ["--trial", args.series_trial]
+    if args.traceback:
+        forwarded.append("--traceback")
+    forwarded += [args.subcommand, *args.args]
+    main(forwarded)
+
+
 def cmd_tool(args):
     from krlib import toolbox
     if args.name:
         return toolbox.run(args.device, args.name, args.args)
-    for name, (summary, _) in toolbox.index().items():
-        print(f"{name:22} {summary}")
+    for title, items in toolbox.categorized():
+        print(f"\n[{title}]")
+        for name, summary, _ in items:
+            print(f"  {name:24} {summary}")
 
 
 def cmd_explain_drift(dev, args):
@@ -585,7 +624,10 @@ def cmd_leads(dev, args):
                                                                   embedded=len(tails), source=" ".join(sorted(tails)[:3]))]
     stock.write(dev.reports/"leads.tsv", out, "stem donor evidence matched embedded source".split())
     count = Counter({s: e for s, e in ((r["stem"], r["evidence"]) for r in reversed(out))}.values())
-    print(f"{dev.reports/'leads.tsv'}: {len(todo)} modules, {dict(count)}")
+    if getattr(args, "json", False):
+        print(json.dumps(dict(modules=len(todo), counts=dict(count), leads=out), indent=1))
+    else:
+        print(f"{dev.reports/'leads.tsv'}: {len(todo)} modules, {dict(count)}")
 
 
 def cmd_compare(dev, args):
@@ -627,14 +669,27 @@ def write_status(dev):
     text += ["", "## Hardware", "", f"Last boot test: {boot.get('result', '**never booted**')}"
              + (f" ({boot['date']})" if boot.get("date") else "") + ". A match is a static result."]
     (dev.root/"STATUS.md").write_text("\n".join(text)+"\n", encoding="utf-8")
+    return dict(device=dev.name, total=len(rows), open_count=len(left), finished_count=len(rows)-len(left),
+                counts={s: count[s] for s in STATUSES if count[s]},
+                hardware=boot.get("result", "never booted"),
+                open=[dict(stem=r["stem"], status=r["status"], hint=r["hint"], donor=r["donor"]) for r in left])
 
 
-def main():
+def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("-d", "--device", default="device.toml", help="device.toml path")
     p.add_argument("--trial", dest="series_trial", metavar="NAME", help="use this trial of `tool patch_series` as the base kernel")
     p.add_argument("--traceback", action="store_true", help="show full Python tracebacks on errors")
     sub = p.add_subparsers(dest="command", required=True)
+    s = sub.add_parser("init", help="scaffold device.toml from an extracted firmware directory")
+    s.add_argument("source", type=Path, help="directory containing extracted stock kernel and/or .ko modules")
+    s.add_argument("--name", help="device display name (default: folder name)")
+    s.add_argument("--work", default="work", help="work directory path (default: work)")
+    s.add_argument("--force", action="store_true", help="overwrite an existing device.toml")
+    s.add_argument("--json", action="store_true")
+    s = sub.add_parser("legacy", help="list or run legacy ARM32 recovery commands")
+    s.add_argument("subcommand", nargs="?")
+    s.add_argument("args", nargs=argparse.REMAINDER)
     sub.add_parser("import-ota").add_argument("archive", type=Path)
     s = sub.add_parser("capture-module-sources")
     s.add_argument("name", help="module trial in device.toml")
@@ -742,6 +797,7 @@ def main():
     sub.add_parser("facts")
     s = sub.add_parser("next")
     s.add_argument("run", nargs="?", help="census to read, default the latest")
+    s.add_argument("--json", action="store_true")
     s = sub.add_parser("tool", help="run any standalone krlib tool, or list them")
     s.add_argument("name", nargs="?")
     s.add_argument("args", nargs=argparse.REMAINDER)
@@ -757,7 +813,7 @@ def main():
     s.add_argument("name", nargs="?")
     s.add_argument("--title", default="")
     s.add_argument("--run", action="store_true")
-    sub.add_parser("doctor")
+    sub.add_parser("doctor").add_argument("--json", action="store_true")
     s = sub.add_parser("compiler-trial")
     s.add_argument("compiler", nargs="*", type=Path, help="candidate clang or its sandbox launcher. Omit to show the ranking")
     s.add_argument("--run", help="take the sample from a linked trial instead of the base build")
@@ -765,6 +821,7 @@ def main():
     s.add_argument("--prefix", help="folder with the assembler, replaces the recorded --prefix")
     s = sub.add_parser("leads")
     s.add_argument("--only", action="append")
+    s.add_argument("--json", action="store_true")
     s = sub.add_parser("sweep")
     s.add_argument("--only", action="append", help="module name or glob, repeatable")
     s.add_argument("--donor", action="append")
@@ -787,12 +844,24 @@ def main():
     s.add_argument("stock", type=Path)
     s.add_argument("trial", type=Path)
     s.add_argument("--json", action="store_true")
-    sub.add_parser("status")
+    sub.add_parser("status").add_argument("--json", action="store_true")
     release.cli(sub)
-    args = p.parse_args()
+    args = p.parse_args(argv)
     if args.series_trial:
         os.environ["KR_TRIAL"] = args.series_trial         # standalone tools load the device themselves
     try:
+        if args.command == "init":
+            from krlib import init_device
+            info = init_device.scaffold(args.device, args.source, name=args.name, work=args.work, force=args.force)
+            if args.json:
+                print(json.dumps(info, indent=1))
+            else:
+                print(f"Wrote {info['device_file']} (arch={info['arch']}, modules={info['module_count']}, "
+                      f"kernel={'found' if info['kernel'] else 'none'})")
+                print(f"Next: kr.py -d {info['device_file']} facts")
+            return
+        if args.command == "legacy":
+            return cmd_legacy(args)
         if args.command == "compare-kernel":
             result = image.compare(args.stock, args.trial)
             print(json.dumps(result, indent=2))
@@ -806,6 +875,10 @@ def main():
             gate(dev, args)
         if args.command == "next":
             from krlib import next_step
+            if args.json:
+                items = [dict(title=t, details=d) for t, d in next_step.steps(dev, args.run)]
+                print(json.dumps(dict(device=dev.name, steps=items), indent=1))
+                return
             return next_step.show(dev, args.run)
         if args.command == "tool":
             return cmd_tool(args)
@@ -1046,7 +1119,9 @@ def main():
             with locked(dev):
                 release.dispatch(dev, args)
         elif args.command == "status":
-            write_status(dev)
+            summary = write_status(dev)
+            if getattr(args, "json", False):
+                print(json.dumps(summary, indent=1))
         else:
             globals()["cmd_"+args.command](dev, args)
     except ConfigError as e:
