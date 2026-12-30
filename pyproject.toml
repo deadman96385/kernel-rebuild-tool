@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "kernel-rebuild"
+version = "0.2.0"
+description = "Rebuild Android kernels, vendor modules, and device trees from donor sources and verify equivalence with stock firmware."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+dependencies = [
+    "pyelftools>=0.29",
+    "Brotli>=1.0.9",
+    "capstone>=5,<6",
+    "tomli>=2; python_version < '3.11'",
+]
+
+[project.optional-dependencies]
+modern = [
+    "lz4>=4.0",
+    "zstandard>=0.21",
+]
+replay = [
+    "unicorn>=2.1.4",
+]
+
+[project.scripts]
+kr = "kr:main"
+
+[tool.setuptools]
+py-modules = ["kr"]
+packages = ["krlib"]
+
+[tool.setuptools.package-data]
+krlib = ["*.html"]
