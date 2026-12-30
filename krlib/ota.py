@@ -217,11 +217,53 @@ def extract(ota, dest, partitions):
     return info
 
 
+def extract_payload(stream, dest, partitions, kernel_name="Image"):
+    """Extract kernel, DTBs/DTBOs, and ext4 module partitions from an A/B payload.bin stream."""
+    from . import image, payload
+    block_size, data_offset, parts = payload.parse_manifest(stream)
+    if "boot" not in parts:
+        raise ConfigError("payload.bin has no boot partition")
+    with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
+        boot_img = Path(tmp)/"boot.img"
+        payload.extract_partition(stream, block_size, data_offset, parts["boot"], boot_img)
+        kernel, info = image.boot(boot_img.read_bytes())
+        raw, trees = image.split(kernel)
+        image.unpack(raw)
+        (dest/kernel_name).write_bytes(raw)
+        info["kernel_sha256"] = sha256(raw).hexdigest()
+        info["dtbs"] = [tree(dest, f"dtb/{i:03}.dtb", blob) for i, blob in enumerate(trees)]
+        if "vendor_boot" in parts:
+            vb_img = Path(tmp)/"vendor_boot.img"
+            payload.extract_partition(stream, block_size, data_offset, parts["vendor_boot"], vb_img)
+            vb_trees, vb_info = image.vendor_boot(vb_img.read_bytes())
+            info["vendor_boot"] = vb_info
+            base_idx = len(info["dtbs"])
+            info["dtbs"].extend(tree(dest, f"dtb/{base_idx+i:03}.dtb", blob) for i, blob in enumerate(vb_trees))
+        if "dtbo" in parts:
+            dtbo_img = Path(tmp)/"dtbo.img"
+            payload.extract_partition(stream, block_size, data_offset, parts["dtbo"], dtbo_img)
+            entries = image.overlays(dtbo_img.read_bytes())
+            info["overlays"] = [dict(tree(dest, f"dtbo/{i:03}.dtbo", blob), **fields)
+                                for i, (blob, fields) in enumerate(entries)]
+        info["partitions"] = {}
+        (dest/"modules").mkdir()
+        for name in partitions:
+            if not re.fullmatch("[a-z0-9_]+", name):
+                raise ConfigError(f"invalid partition {name}")
+            if name not in parts:
+                continue
+            part_img = Path(tmp)/f"{name}.img"
+            payload.extract_partition(stream, block_size, data_offset, parts[name], part_img)
+            info["partitions"][name] = modules(part_img, dest/"modules"/name)
+    return info
+
+
 def capture(dev, path):
     cfg = dev.raw.get("firmware", {})
     dest = dev.work/"stock"
-    if dev.stock != dest/"modules" or dev.stock_kernel != dest/"zImage":
-        raise ConfigError('import-ota needs stock.modules = "stock/modules" and stock.kernel = "stock/zImage"')
+    kernel_name = dev.stock_kernel.name if dev.stock_kernel else ""
+    if dev.stock != dest/"modules" or dev.stock_kernel != dest/kernel_name or kernel_name not in ("zImage", "Image"):
+        raise ConfigError('import-ota needs stock.modules = "stock/modules" and stock.kernel = "stock/zImage" or "stock/Image"')
     if dest.exists() or dest.is_symlink():
         raise ConfigError(f"{dest} already exists, choose an unused work directory")
     digest = sha256()
@@ -234,8 +276,22 @@ def capture(dev, path):
     with tempfile.TemporaryDirectory(dir=dev.work) as tmp:
         stage = Path(tmp)/"stock"
         stage.mkdir()
-        with archive(path, cfg.get("member")) as ota:
-            info = extract(ota, stage, cfg.get("partitions", ["vendor", "system"]))
+        with path.open("rb") as probe:
+            magic = probe.read(4)
+        if not cfg.get("member") and magic == b"CrAU":
+            with path.open("rb") as stream:
+                info = extract_payload(stream, stage, cfg.get("partitions", ["vendor_dlkm", "vendor", "system"]), kernel_name)
+        else:
+            with archive(path, cfg.get("member")) as ota:
+                if "payload.bin" in ota.namelist():
+                    with tempfile.TemporaryFile(dir=tmp) as extracted:
+                        with ota.open("payload.bin") as src:
+                            while chunk := src.read(1 << 20):
+                                extracted.write(chunk)
+                        extracted.seek(0)
+                        info = extract_payload(extracted, stage, cfg.get("partitions", ["vendor_dlkm", "vendor", "system"]), kernel_name)
+                else:
+                    info = extract(ota, stage, cfg.get("partitions", ["vendor", "system"]))
         if not any(p["modules"] for p in info["partitions"].values()) and not dev.raw.get("release", {}).get("kernel_only"):
             raise ConfigError("no modules found, check firmware.partitions or set release.kernel_only for a kernel-only capture")
         info.update(archive=path.name, sha256=actual, member=cfg.get("member"))
