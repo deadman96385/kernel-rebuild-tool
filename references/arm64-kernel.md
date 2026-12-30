@@ -31,7 +31,7 @@ Put several independent fixes in one trial. Linking takes most of the time of a 
 
 ## 3. Read causes, not byte counts
 
-A raw comparison is misleading. One function of another length moves everything behind it, so on one GEM trial 99,036 of 107,551 functions had different bytes while a few hundred really differed. `tool arm64_report` resolves every address to a symbol or text before it compares. It takes under half a minute.
+A raw comparison is misleading. One function of another length moves everything behind it, so on one GEM trial 99,036 of 107,551 functions had different bytes while a few hundred really differed. `tool arm64_report` resolves every address to a symbol or text before it compares. It takes less than a minute.
 
 | Output | Use |
 |---|---|
@@ -46,10 +46,25 @@ Format strings are evidence too. Several functions that print `0x%lx` in stock a
 | Status | Meaning |
 |---|---|
 | `different`, `size`, `absent` | A finding |
-| `unsure` | The tool could not name an address. Not a match and not a finding |
+| `unsure` | An address or a branch could not be followed. Not a match and not a finding. The `reason` column says why |
+| `repeated` | Several functions share the name and pairing them in link order did not work |
 | `same` | Equal after resolving addresses. A lead only, because layout can still differ |
 
-Repeated static names, unnamed data and addresses put together across branches stay `unsure`. Only `tool image_diff` decides whether the kernel equals stock.
+How an address is settled:
+
+- Every page load (`ADRP`) is followed along all branches, register copies and stack slots to each place that uses it. All loads that can reach a use must lead to the same symbol or text.
+- Switch tables are read, so a case that jumps elsewhere is a finding (`switch`). This needs a limit on the index, from a compare or from its bit width.
+- A pointer to the start of a symbol that the other kernel has somewhere else is a finding. The end of an array is not.
+- Initialization data such as `__setup_str_*` has the symbol class of code. It is compared as data and not counted as functions.
+
+| Reason | Meaning |
+|---|---|
+| `code without a known way in` | A switch in an unknown form, or assembly with data in it. Read it with `--show` |
+| `page address used directly`, `page address without a use` | The page itself is a value, or its use was not found |
+| `address or plain offset` | One path brings an address and another a plain value |
+| `place without a name` | The target has no symbol and other contents |
+
+Only `tool image_diff` decides whether the kernel equals stock.
 
 ## 4. Protect the machine
 

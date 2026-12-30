@@ -1,3 +1,4 @@
+from collections import Counter
 from pathlib import Path
 import struct
 from tempfile import TemporaryDirectory
@@ -135,7 +136,7 @@ class Report(unittest.TestCase):
         a, b = kernel(), kernel(shift=0x40, bit=6)
         with TemporaryDirectory() as folder, mock.patch.object(arm64_image, "pair", return_value=(a, b)):
             dev = SimpleNamespace(reports=Path(folder), out=Path("/out"))
-            parts = [list(functions(a, b)), "", "", (list(objects(a, b)), list(moves(a, b))), (None, "")]
+            parts = [list(functions(a, b)), "", "", (list(objects(a, b)), list(moves(a, b)), Counter(data=5)), (None, "")]
             result, data, moved = arm64_report.summarize(dev, parts, dict(image="old", open={"helper": "size"}))
             self.assertEqual((result["open"], result["gained"], result["lost"]), ({"caller": "different"}, ["helper"], ["caller"]))
             text = "\n".join(arm64_report.lines(result, data, moved))

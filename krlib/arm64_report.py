@@ -1,4 +1,4 @@
-"""Everything that is still open in one linked ARM64 kernel, by shared cause and source file, in about half a minute.
+"""Everything that is still open in one linked ARM64 kernel, by shared cause and source file, in less than a minute.
 
 Counts here are leads. Only `tool image_diff` decides whether the kernel equals stock.
 """
@@ -17,8 +17,8 @@ from . import arm64_aligned, arm64_calls, arm64_debug, arm64_drift, arm64_export
 from .config import ConfigError, Device
 
 WORKERS = 4                                                # leaves room for a running link
-OPEN = ("different", "size", "absent", "unsure")
-FUNCTIONS = "status symbol source size delta words unsure kinds first stock trial stock_offset trial_offset".split()
+OPEN = ("different", "size", "absent", "unsure", "repeated")
+FUNCTIONS = "status symbol source size delta words unsure reason kinds first stock trial stock_offset trial_offset".split()
 DATA = "status symbol source size delta words unsure first reason stock trial stock_offset trial_offset".split()
 
 
@@ -73,7 +73,8 @@ def _functions(dev, part, parts):
 
 def _data(dev):
     a, b = arm64_image.pair(dev)
-    return list(arm64_aligned.objects(a, b)), list(arm64_aligned.moves(a, b))
+    tally = Counter()
+    return list(arm64_aligned.objects(a, b, tally)), list(arm64_aligned.moves(a, b)), tally
 
 
 def _exports(dev):
@@ -117,7 +118,7 @@ def change(old, new):
 
 
 def summarize(dev, parts, previous=None):
-    rows, calls, tables, (data, moved), (exports, export_text) = parts
+    rows, calls, tables, (data, moved, tally), (exports, export_text) = parts
     a, b = arm64_image.pair(dev)
     owner = sources(a)
     found = {}
@@ -141,11 +142,12 @@ def summarize(dev, parts, previous=None):
     stock.write(dev.reports/"arm64-causes.tsv", causes, "functions kind stock trial files names".split())
     files = defaultdict(Counter)
     for row in left:
-        if row["status"] != "unsure":
+        if row["status"] not in ("unsure", "repeated"):
             files[row["source"].lstrip("~") or "(unknown file)"][row["status"]] += 1
     states = {row["symbol"]: row["status"] for row in left}
     result = dict(image=str(dev.out/"arch/arm64/boot/Image"), identical=a.data == b.data,
                   functions=Counter(r["status"] for r in functions), data=Counter(r["status"] for r in data),
+                  compared=tally, reasons=Counter(r.get("reason") or "?" for r in left if r["status"] == "unsure"),
                   exports_equal=exports, causes=causes[:40],
                   files=[dict(file=f, **c) for f, c in sorted(files.items(), key=lambda i: (-sum(i[1].values()), i[0]))],
                   open=states)
@@ -163,7 +165,12 @@ def lines(result, data, moved, limit=12):
     paired = sum(n[s] for s in ("same", "different", "size", "unsure"))
     yield (f"Functions: {n['same']:,} of {paired:,} are the same after resolving addresses. "
            f"{n['different']:,} differ, {n['size']:,} have another length, {n['absent']:,} are missing, "
-           f"{n['unsure']:,} are undecided.")
+           f"{n['unsure']:,} are undecided. {n['repeated']:,} with a repeated name could not be paired.")
+    if result["reasons"]:
+        yield "Undecided: "+". ".join(f"{c} {r}" for r, c in result["reasons"].most_common(6))+"."
+    total = sum(result["compared"].values())
+    yield (f"Data: {total:,} named objects compared, {result['compared']['init data']:,} of them initialization data. "
+           f"{result['data']['unsure']:,} are undecided.")
     yield (f"Data: {result['data']['different']:,} named objects differ, {result['data']['size']:,} have another length, "
            f"{result['data']['line']:,} debug records only have another line number. "
            f"Exports equal: {result['exports_equal'] if result['exports_equal'] is not None else 'not checked'}. "

@@ -4,6 +4,7 @@ from difflib import SequenceMatcher
 import re
 from struct import unpack_from
 
+from . import arm64_flow
 from .arm64_drift import inventory
 
 LOW = 0x3ffc00                                             # the 12-bit offset field
@@ -65,7 +66,7 @@ class Reader:
         """Words with their address fields cleared, and {index: (target, kind)}."""
         words = list(unpack_from(f"<{size//4}I", self.image.data, off))
         refs, pages, memo = {}, {}, self.memo
-        self.pages, self.lows = defaultdict(dict), {}
+        self.paged = self.joined = False
         for i, word in enumerate(words):
             info = memo.get(word)
             if info is None:
@@ -79,15 +80,15 @@ class Reader:
                         refs[i] = page+value, "address"
                         refs.pop(at, None)
                         words[i] = word & ~LOW
-                    else:
-                        self.lows[i] = base, value
                 elif kind == "page":
+                    self.paged = True
                     target = (pc & ~4095)+(value << 12)
                     words[i] = word & 0x9f00001f
                     refs[i] = target, "page"
                     pages[base] = target, i
-                    self.pages[base][i] = target
                     continue
+                elif kind in ("branch", "jump") and off <= pc+value < off+size:
+                    self.joined = True
                 elif not off <= pc+value < off+size:
                     refs[i] = pc+value, kind
                     words[i] = word & (0xfc000000 if kind in ("call", "jump") else 0x9f00001f if kind == "adr"
@@ -98,13 +99,73 @@ class Reader:
         return words, refs
 
 
-def elsewhere(ra, rb, i):
-    """True when a page loaded in another branch makes this offset the same symbol. A lead, never a match."""
-    if i not in ra.lows or i not in rb.lows:
-        return False
-    (base, x), (_, y) = ra.lows[i], rb.lows[i]
-    old, new = ra.pages[base], rb.pages[base]
-    return any(same_place(ra.image, rb.image, old[k]+x, new[k]+y) == "same" for k in old.keys() & new.keys())
+def settle(a, b, x, y, size):
+    """Compare two functions of one length with every address followed along the real branches.
+
+    Returns (differences, reasons that leave it undecided). Without either, every address use is proven to match.
+    """
+    raw = [list(unpack_from(f"<{size//4}I", i.data, off)) for i, off in ((a, x), (b, y))]
+    f = arm64_flow.Flow(raw[0], x, a.data, a.fixups)
+    g = f.moved(raw[1], y, b.fixups) or arm64_flow.Flow(raw[1], y, b.data, b.fixups)
+    found, open_, checked = [], Counter(), set()
+    if not f.complete or not g.complete:
+        open_["code without a known way in"] += 1
+    for i, cases in f.tables.items():
+        other = g.tables.get(i, ())
+        if cases and other and cases != other:
+            k = next((k for k, (s, t) in enumerate(zip(cases, other)) if s != t), min(len(cases), len(other)))
+            found.append((4*i, "switch", *(f"case {k}: {hex(4*c[k]) if k < len(c) else 'none'}" for c in (cases, other))))
+    if f.uses != g.uses or f.lows != g.lows:
+        open_["addresses flow differently"] += 1
+    lost = {k for flow in (f, g) for k, info in enumerate(flow.info) if info[0] == "page"
+            and (not flow.uses.get(k) or any(how == "other" for _, how in flow.uses[k]))}
+
+    def place(i, s, t):
+        verdict = same_place(a, b, s, t)
+        if verdict == "unsure":
+            open_["place without a name"] += 1
+        elif verdict != "same":
+            found.append((4*i, verdict, label(a, s), label(b, t)))
+        return verdict == "same"
+
+    def page(image, start, words, k):
+        return (start+4*k & ~4095)+(describe(words[k])[2] << 12)
+    for i, (m, n) in enumerate(zip(*raw)):
+        kind, _, distance, _ = describe(m)
+        if kind == "page" and describe(n)[0] == "page":
+            if (m ^ n) & 31:
+                found.append((4*i, "register", "", ""))
+            continue
+        loads = f.lows.get(i)
+        if loads and loads == g.lows.get(i) and not (m ^ n) & ~LOW:
+            s, t = f.info[i][1], g.info[i][1]
+            if arm64_flow.OTHER in loads and s != t:
+                open_["address or plain offset"] += 1
+            for k in sorted(loads-arm64_flow.SAVED):
+                if describe(raw[1][k])[0] == "page" and place(i, page(a, x, raw[0], k)+s, page(b, y, raw[1], k)+t):
+                    checked.add(k)
+            continue
+        if kind in ("call", "jump", "branch", "adr", "literal") and describe(n)[0] == kind:
+            other = describe(n)[2]
+            field = 0x3ffffff if kind in ("call", "jump") else 0x60ffffe0 if kind == "adr" else (
+                0x7ffe0 if m & 0x7e000000 == 0x36000000 else 0xffffe0)
+            if not (m ^ n) & ~field and not 0 <= 4*i+distance < size and not 0 <= 4*i+other < size:
+                place(i, x+4*i+distance, y+4*i+other)
+                continue
+        if m != n:
+            if lost and not (m ^ n) & ~LOW and describe(m)[0] == "low":
+                open_["offset from a lost address"] += 1
+            else:
+                found.append((4*i, *difference(m, n)))
+    for k, word in enumerate(raw[0]):
+        if f.info[k][0] != "page" or g.info[k][0] != "page":
+            continue
+        # A page left in an argument register is a leftover once its offset uses are known.
+        if k in lost or k not in checked:
+            s, t = page(a, x, raw[0], k), page(b, y, raw[1], k)
+            if same_place(a, b, s, t) != "same":
+                open_["page address used directly" if f.uses.get(k) else "page address without a use"] += 1
+    return sorted(set(found)), open_
 
 
 def label(image, off):
@@ -137,8 +198,19 @@ def same_place(a, b, x, y):
         return "unsure"
     if s and t and len(s) > 3 and len(t) > 3:
         return "string"
+    if not gap and not other or not gap and astray(a, b, x, y) or not other and astray(b, a, y, x):
+        return "target"
     # Unnamed data after a symbol moves when its neighbours change size.
-    return "target" if not gap and not other else "unsure"
+    return "unsure"
+
+
+def astray(a, b, x, y):
+    """True when x starts a symbol that b has somewhere else, and y is not the end of the object before x."""
+    if not any(b.unique.get(n, y) != y for n in a.locate(x)[0] if n in a.unique):
+        return False
+    before, distance = a.locate(x-1)
+    names, gap = b.locate(y)
+    return not (before & names and distance+1 == gap)
 
 
 def difference(x, y):
@@ -165,6 +237,18 @@ def difference(x, y):
     return "code", "", ""
 
 
+def compare(a, b, x, y, size, ra, rb):
+    """(differences, undecided reasons) of two functions of one length.
+
+    One pass is enough without page loads, or without a branch to somewhere inside. All else is followed along its branches.
+    """
+    (u, p), (v, q) = ra.read(x, size), rb.read(y, size)
+    if (u == v and not (ra.paged and ra.joined) and p.keys() == q.keys() and b"\x1f\xd6" not in a.data[x:x+size] and
+            all("page" not in (p[i][1], q[i][1]) and same_place(a, b, p[i][0], q[i][0]) == "same" for i in p)):
+        return [], {}
+    return settle(a, b, x, y, size)
+
+
 def functions(a, b, part=0, parts=1):
     """One row per stock function, with every difference that moved addresses do not explain."""
     left, right = inventory(a.table), inventory(b.table)
@@ -172,53 +256,44 @@ def functions(a, b, part=0, parts=1):
     for key in sorted(k for k in left if k[0] in "TtWw")[part::parts]:
         if TEXT_EDGE.fullmatch(key[1]):
             continue
-        old, new = left[key], right.get(key, [])
-        row = dict(symbol=key[1], stock_offset=hex(old[0][1]))
-        if len(old) != 1 or len(new) != 1:
-            # Repeated static names have no owner here. A missing copy is still a finding.
-            yield dict(row, status="absent" if len(new) < len(old) else "repeated", words=len(old)-len(new)), []
+        old = sorted((r for r in left[key] if a.is_code(r[1])), key=lambda r: r[1])
+        new = sorted((r for r in right.get(key, []) if b.is_code(r[1])), key=lambda r: r[1])
+        if not old:
+            continue                                       # `objects` compares it
+        if len(old) != len(new):
+            yield dict(symbol=key[1], stock_offset=hex(old[0][1]), words=len(old)-len(new),
+                       status="absent" if len(new) < len(old) else "repeated"), []
             continue
-        (_, x, size), (_, y, other) = old[0], new[0]
-        row.update(trial_offset=hex(y), size=size)
-        if not size or not other or (x | y | size | other) % 4 or x+size > len(a.data) or y+other > len(b.data):
-            yield dict(row, status="unsure", unsure=1), []
-            continue
-        (u, p), (v, q) = ra.read(x, size), rb.read(y, other)
-        if size != other:
-            changed = max(size, other)//4
-            if size+other < 60000:
-                changed = sum(max(j-i, m-k) for op, i, j, k, m in SequenceMatcher(None, u, v, False).get_opcodes()
-                              if op != "equal")
-            yield dict(row, status="size", words=changed, delta=other-size), []
-            continue
-        found, unsure = [], 0
-        if u != v:
-            for i, (m, n) in enumerate(zip(u, v)):
-                if m != n:
-                    if not (m ^ n) & ~LOW and elsewhere(ra, rb, i):
-                        unsure += 1
-                    else:
-                        found.append((4*i, *difference(m, n)))
-        for i in p.keys() | q.keys():
-            if u[i] != v[i]:
+        for k, ((_, x, size), (_, y, other)) in enumerate(zip(old, new), 1):
+            row = dict(symbol=key[1]+(f"#{k}" if len(old) > 1 else ""), stock_offset=hex(x), trial_offset=hex(y), size=size)
+            if not size or not other or (x | y | size | other) % 4 or x+size > len(a.data) or y+other > len(b.data):
+                yield dict(row, status="unsure", unsure=1, reason="no usable length"), []
                 continue
-            if i not in p or i not in q or p[i][1] == "page" or q[i][1] == "page":
-                unsure += 1
-                continue
-            verdict = same_place(a, b, p[i][0], q[i][0])
-            if verdict == "unsure":
-                unsure += 1
-            elif verdict != "same":
-                found.append((4*i, verdict, label(a, p[i][0]), label(b, q[i][0])))
-        found.sort()
-        yield dict(row, status="different" if found else "unsure" if unsure else "same",
-                   words=len(found), unsure=unsure), found
+            if size == other:
+                found, open_ = compare(a, b, x, y, size, ra, rb)
+                row.update(status="different" if found else "unsure" if open_ else "same", words=len(found),
+                           unsure=sum(open_.values()), reason=", ".join(sorted(open_)))
+            else:
+                changed = max(size, other)//4
+                if size+other < 60000:
+                    u, v = ra.read(x, size)[0], rb.read(y, other)[0]
+                    changed = sum(max(j-i, m-k) for op, i, j, k, m in SequenceMatcher(None, u, v, False).get_opcodes()
+                                  if op != "equal")
+                found = []
+                row.update(status="size", words=changed, delta=other-size)
+            if len(old) > 1 and row["status"] != "same":
+                # The order of equal names is only a guess, so a mismatch may be a wrong pair.
+                found = []
+                row.update(status="repeated", words=0, reason="same name several times")
+            yield row, found
 
 
-def objects(a, b):
-    """Named data whose length or contents differ after pointers are resolved."""
+def objects(a, b, tally=None):
+    """Named data whose length or contents differ after pointers are resolved. `tally` counts all that were compared."""
     left, right = inventory(a.table), inventory(b.table)
-    for key in sorted(k for k in left.keys() & right.keys() if k[0] in "DdRr"):
+    # Initialization data has the same symbol class as code.
+    for key in sorted(k for k in left.keys() & right.keys() if k[0] in "DdRrTt" and
+                      (k[0] in "DdRr" or not a.is_code(left[k][0][1]))):
         old, new = left[key], right[key]
         if len(old) != 1 or len(new) != 1 or DATA_EDGE.fullmatch(key[1]):
             continue
@@ -226,6 +301,8 @@ def objects(a, b):
         if not size or x+size > len(a.data) or not other or y+other > len(b.data):
             continue
         row = dict(symbol=key[1], stock_offset=hex(x), trial_offset=hex(y), size=size)
+        if tally is not None:
+            tally["init data" if key[0] in "Tt" else "data"] += 1
         if size != other:
             yield dict(row, status="size", delta=other-size)
             continue

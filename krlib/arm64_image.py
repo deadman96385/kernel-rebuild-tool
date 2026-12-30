@@ -48,6 +48,18 @@ class Image:
         """Names that stand for one address only."""
         return {n: o[0] for n, o in self.copies.items() if len(o) == 1}
 
+    @cached_property
+    def _init(self):
+        """Range of initialization data, which the symbol table marks as text."""
+        names = {n: o for o, _, n in self.table if n in ("_einittext", "__alt_instructions", "__setup_start", "_sdata")}
+        start = names.get("__alt_instructions", names.get("__setup_start"))
+        if start is None or start < names.get("_einittext", 0):
+            return 0, 0
+        return start, names.get("_sdata", len(self.data))
+
+    def is_code(self, off):
+        return not self._init[0] <= off < self._init[1]
+
     def locate(self, off):
         """(names, distance) of the nearest symbol at or below this offset."""
         offsets, names = self.places
@@ -60,6 +72,18 @@ class Image:
             return None
         end = self.data.find(b"\0", off, off+limit)
         return self.data[off:end] if end >= 0 and TEXT.match(self.data[off:end]) else None
+
+    @cached_property
+    def fixups(self):
+        """Offset of each instruction that may fault, to where it then continues."""
+        names = {n: o for o, _, n in self.table if n in ("__start___ex_table", "__stop___ex_table")}
+        if len(names) != 2:
+            return {}
+        found = {}
+        for at in range(names["__start___ex_table"], names["__stop___ex_table"]-7, 8):
+            fault, target = struct.unpack_from("<ii", self.data, at)
+            found[at+fault] = at+4+target
+        return found
 
     @cached_property
     def pointers(self):
