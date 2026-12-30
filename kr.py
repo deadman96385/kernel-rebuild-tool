@@ -615,6 +615,7 @@ def write_status(dev):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("-d", "--device", default="device.toml", help="device.toml path")
+    p.add_argument("--trial", dest="series_trial", metavar="NAME", help="use this trial of `tool patch_series` as the base kernel")
     sub = p.add_subparsers(dest="command", required=True)
     sub.add_parser("import-ota").add_argument("archive", type=Path)
     s = sub.add_parser("capture-module-sources")
@@ -771,6 +772,8 @@ def main():
     sub.add_parser("status")
     release.cli(sub)
     args = p.parse_args()
+    if args.series_trial:
+        os.environ["KR_TRIAL"] = args.series_trial         # standalone tools load the device themselves
     try:
         if args.command == "compare-kernel":
             result = image.compare(args.stock, args.trial)

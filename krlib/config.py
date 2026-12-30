@@ -102,6 +102,11 @@ class Device:
         self.rules = self.raw.get("rule", [])
         # Large inventories are slow on a Windows mount. `reports` can move them to a Linux folder.
         self.reports = self.expand_path(self.raw["reports"]) if "reports" in self.raw else self.root/"reports"
+        # `kr.py --trial NAME` moves source, output and reports to one entry of series.tsv.
+        self.trial = os.environ.get("KR_TRIAL") or None
+        if self.trial:
+            from .patch_series import place
+            place(self, self.trial)
         self.modules = self.root/"modules"
 
     def parse(self, text):

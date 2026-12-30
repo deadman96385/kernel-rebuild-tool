@@ -13,7 +13,7 @@ import json
 import multiprocessing
 from pathlib import Path
 
-from . import arm64_aligned, arm64_calls, arm64_debug, arm64_drift, arm64_exports, arm64_image, arm64_source, stock
+from . import arm64_aligned, arm64_calls, arm64_debug, arm64_drift, arm64_exports, arm64_image, arm64_source, patch_series, stock
 from .config import ConfigError, Device
 
 WORKERS = 4                                                # leaves room for a running link
@@ -232,7 +232,7 @@ def show(dev, name, context=3):
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("device")
-    p.add_argument("--since", type=Path, metavar="REPORT", help="arm64-report.json of an earlier build, to list gains and losses")
+    p.add_argument("--since", type=Path, metavar="REPORT", help="arm64-report.json of an earlier build, to list gains and losses. A trial uses its parent")
     p.add_argument("--show", metavar="FUNCTION", help="print one function as a symbolic diff instead")
     p.add_argument("--limit", type=int, default=12, help="rows per list")
     args = p.parse_args(argv)
@@ -241,6 +241,8 @@ def main(argv=None):
         rows = show(dev, args.show)
         print("\n".join(rows) or "Same instructions and references.")
         return
+    if not args.since and dev.trial:
+        args.since = patch_series.parent_report(dev, "arm64-report.json")
     previous = json.loads(args.since.read_text(encoding="utf-8")) if args.since else None
     result, data, moved = summarize(dev, gather(dev), previous)
     print("\n".join(lines(result, data, moved, args.limit)))

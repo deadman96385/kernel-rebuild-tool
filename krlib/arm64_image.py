@@ -87,4 +87,7 @@ def load(path):
 
 def pair(dev):
     """Stock and rebuilt image of this device."""
+    if getattr(dev, "trial", None):
+        from .patch_series import require_built
+        require_built(dev)
     return load(dev.stock_kernel), load(dev.out/"arch/arm64/boot/Image")
