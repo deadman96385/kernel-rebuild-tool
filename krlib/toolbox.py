@@ -32,6 +32,11 @@ def index():
     return found
 
 
+def standalone(name, args):
+    """True for the list, for help and for tools that take no device file."""
+    return not name or bool({"-h", "--help"} & set(args)) or name.replace("-", "_") in NO_DEVICE
+
+
 def run(device, name, args):
     name = name.replace("-", "_")
     name = FORMER.get(name, name)

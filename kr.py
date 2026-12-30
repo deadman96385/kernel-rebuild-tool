@@ -779,6 +779,10 @@ def main():
             result = image.compare(args.stock, args.trial)
             print(json.dumps(result, indent=2))
             raise SystemExit(int(result["status"] != "match"))
+        if args.command == "tool":
+            from krlib import toolbox
+            if toolbox.standalone(args.name, args.args):   # the list and the help also serve a new user
+                return cmd_tool(args)
         dev = None if args.command == "compare" else Device(args.device)
         if dev:
             gate(dev, args)

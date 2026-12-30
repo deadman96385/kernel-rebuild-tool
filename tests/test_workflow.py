@@ -80,6 +80,10 @@ class Experiments(unittest.TestCase):
 
 class Toolbox(unittest.TestCase):
     def test_every_standalone_module_is_listed_with_a_summary(self):
+        self.assertTrue(toolbox.standalone(None, []))
+        self.assertTrue(toolbox.standalone("kernel_report", ["--help"]))
+        self.assertTrue(toolbox.standalone("independent-build", []))
+        self.assertFalse(toolbox.standalone("kernel_report", ["--limit", "3"]))
         tools = toolbox.index()
         self.assertTrue({"publish_queue", "stage_queue", "scout_history", "bundle_profile", "source_drift"} <= set(tools))
         self.assertEqual([n for n, (summary, _) in tools.items() if not summary], [])
