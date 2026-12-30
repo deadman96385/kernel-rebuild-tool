@@ -75,7 +75,10 @@ FUNCTIONS = "stem donor section function reason stock trial imm".split()
 
 @contextmanager
 def locked(dev):
-    import fcntl
+    try:
+        import fcntl
+    except ImportError as exc:
+        raise ConfigError("kr requires Linux or WSL for build locking; run via `wsl python3 kr.py ...`") from exc
     dev.work.mkdir(parents=True, exist_ok=True)
     with (dev.work/"kr.lock").open("a") as f:
         try:
@@ -272,6 +275,30 @@ def cmd_sweep(dev, args):
     rows, parsed, _ = stock.inventory(dev)
     todo = targets(rows, args.only)
     keep = adopted(dev)
+    if getattr(args, "dry_run", False):
+        donors = [d for d in dev.donors if not args.donor or d.name in args.donor]
+        wanted = set(todo) if args.include_adopted else set(todo)-keep.keys()
+        coverage = {}
+        by_donor = {}
+        for donor in donors:
+            donor.check()
+            found, _ = recipes.discover(dev, donor, wanted)
+            stems = sorted({r.stem for r in found})
+            by_donor[donor.name] = len(stems)
+            for r in found:
+                coverage.setdefault(r.stem, []).append(dict(donor=donor.name, method=r.method, directory=r.directory))
+        missing = sorted(wanted - coverage.keys())
+        summary = dict(targets=len(todo), adopted=len(keep.keys() & todo.keys()), wanted=len(wanted),
+                       covered=len(coverage), missing=len(missing), by_donor=by_donor, missing_stems=missing)
+        if getattr(args, "json", False):
+            print(json.dumps(summary, indent=1))
+        else:
+            for dname, n in by_donor.items():
+                print(f"{dname}: recipes for {n} of {len(wanted)} modules")
+            print(f"dry-run: {len(coverage)} covered, {len(missing)} no-recipe, {summary['adopted']} adopted (no builds run)")
+            if missing:
+                print("missing:", ", ".join(missing[:20]) + (f" ... (+{len(missing)-20})" if len(missing) > 20 else ""))
+        return
     base, layout = stock.symvers(dev)
     vendor, _ = stock.vendor_exports(rows, parsed, base)
     names = {}                                            # module name -> modules that import from it
@@ -458,6 +485,9 @@ def cmd_try(dev, args):
             print(f"  only debug text differs, if confirmed: {row['debug'][:1500]}")
         for f in [f for f in row.get("function_rows", []) if f["reason"] != "refs"][:args.top]:
             print(f"  {f['reason']:10} {f['section']} {f['function']} {f['stock']}/{f['trial']} {','.join(f['imm'])}")
+        if row.get("hint") == "DATA-ONLY":
+            for d in row.get("data_rows", [])[:args.top]:
+                print(f"  data:{d['reason']:6} {d['section']} {d['symbol']} {d['stock']}/{d['trial']}")
     return results
 
 
@@ -604,19 +634,30 @@ def cmd_leads(dev, args):
     if path.is_file() and not args.only:
         missing = {r["stem"] for r in stock.read(path) if r["status"] == "no-recipe"}
         todo = {k: v for k, v in todo.items() if k in missing}
-    trees = {}
+    by_tail, by_stem = {}, {}
     for d in dev.donors:
         top = git(d.path, "rev-parse", "--show-toplevel")    # also see siblings outside a sparse checkout
-        trees[d.name] = [f for f in git(top, "ls-tree", "-r", "--name-only", d.rev).splitlines() if f.endswith(".c")]
+        t_idx, s_idx = defaultdict(list), defaultdict(list)
+        for f in git(top, "ls-tree", "-r", "--name-only", d.rev).splitlines():
+            if not f.endswith(".c"):
+                continue
+            parts = f.split("/")
+            for k in (1, 2, 3):
+                if len(parts) >= k:
+                    t_idx["/".join(parts[-k:])].append(f)
+            s_idx[norm(Path(f).stem)].append(f)
+        by_tail[d.name], by_stem[d.name] = t_idx, s_idx
     out = []
     for stem, copies in sorted(todo.items()):
         blob = (dev.stock/copies[0]["file"]).read_bytes()
         seen = {m.decode() for m in re.findall(rb"[\w./+-]*/[\w+-]+\.c(?=\0)", blob)}
         tails = {"/".join([p for p in s.split("/") if p not in ("", ".", "..")][-3:]) for s in seen}
         hits = []
-        for donor, files in trees.items():
-            exact = [f for f in files if any(("/"+f).endswith("/"+t) for t in tails)]
-            named = [f for f in files if norm(Path(f).stem) == norm(stem)]
+        nstem = norm(stem)
+        for donor in by_tail:
+            t_idx, s_idx = by_tail[donor], by_stem[donor]
+            exact = sorted({f for t in tails for f in t_idx.get(t, ())})
+            named = s_idx.get(nstem, [])
             if exact or named:
                 hits.append(dict(stem=stem, donor=donor, evidence="embedded-path" if exact else "filename",
                                  matched=len(exact), embedded=len(tails), source=" ".join((exact or named)[:6])))
@@ -631,6 +672,17 @@ def cmd_leads(dev, args):
 
 
 def cmd_compare(dev, args):
+    if getattr(args, "show", None):
+        from krlib.elfmod import diff_function
+        try:
+            diff = diff_function(args.stock, args.trial, args.show)
+        except (ValueError, RuntimeError) as exc:
+            raise ConfigError(str(exc)) from exc
+        if diff:
+            print(diff)
+            raise SystemExit(1)
+        print(f"{args.show}: identical")
+        return
     row = compare(args.stock, args.trial)
     if args.json:
         print(json.dumps(row, indent=1))
@@ -639,6 +691,9 @@ def cmd_compare(dev, args):
         print(" ", row["detail"])
         for f in row.get("function_rows", [])[:20]:
             print(f"  {f['reason']:10} {f['section']} {f['function']} {f['stock']}/{f['trial']} {','.join(f['imm'])}")
+        if row.get("hint") == "DATA-ONLY":
+            for d in row.get("data_rows", [])[:20]:
+                print(f"  data:{d['reason']:6} {d['section']} {d['symbol']} {d['stock']}/{d['trial']}")
     raise SystemExit(row["status"] != "match")
 
 
@@ -827,6 +882,8 @@ def main(argv=None):
     s.add_argument("--donor", action="append")
     s.add_argument("--include-adopted", action="store_true", help="also try donors for adopted modules")
     s.add_argument("--retry", action="store_true", help="forget cached failures and derived options")
+    s.add_argument("--dry-run", action="store_true", help="report donor recipe coverage without compiling")
+    s.add_argument("--json", action="store_true", help="emit JSON summary (with --dry-run)")
     s.add_argument("--rounds", type=int, default=3, help="automatic repair attempts per module, 0 disables")
     s.add_argument("-j", "--jobs", type=int, default=max(1, (os.cpu_count() or 4)*3//4))
     s = sub.add_parser("edit")
@@ -844,6 +901,7 @@ def main(argv=None):
     s.add_argument("stock", type=Path)
     s.add_argument("trial", type=Path)
     s.add_argument("--json", action="store_true")
+    s.add_argument("--show", metavar="FUNCTION", help="print a relocation-annotated disassembly diff for one function")
     sub.add_parser("status").add_argument("--json", action="store_true")
     release.cli(sub)
     args = p.parse_args(argv)

@@ -84,7 +84,10 @@ def place(dev, name):
 @contextmanager
 def alone(dev):
     """The tree and output are shared, so only one checkout or build runs at a time."""
-    import fcntl
+    try:
+        import fcntl
+    except ImportError as exc:
+        raise ConfigError("patch_series requires Linux or WSL for locking; run via `wsl python3 kr.py ...`") from exc
     folder(dev).mkdir(parents=True, exist_ok=True)
     with (folder(dev)/"lock").open("a") as stream:
         try:
