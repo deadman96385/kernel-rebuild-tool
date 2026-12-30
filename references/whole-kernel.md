@@ -71,7 +71,9 @@ After a comparison rule changes, compare the old builds again before making new 
 | `symbols linkage` | A function or variable is static on one side only |
 | `symbols stock_only`, `built_only` | A missing or extra function |
 
-`tool try_source DEVICE TREE BUILD FILE.c FUNCTION VERSION.c...` compiles complete versions of one file and counts the differing words of one function, in seconds and without a link. Give it the same file from every later release first. Single functions often come from another release than the rest of the file. Then try edits. A count of 0 is a candidate, not proof. A plain number that looks like an address can leave 1 or 2 on a function that is already exact.
+`tool try_source DEVICE TREE BUILD FILE.c FUNCTION VERSION.c...` compiles complete versions of one file and counts the differing words of one function, in seconds and without a link. Give it the same file from every later release first. Single functions often come from another release than the rest of the file. Then try edits. A count of 0 is a candidate, not proof.
+
+Give `all` as the function to judge the whole file, `--repo REPO@--all` to take every version from a Git source and `--module STOCK.ko` for a function of a module. A source that keeps the file in another folder is searched by its name. The best version of the file comes first, with the functions that it leaves open. Nothing is written to the source tree.
 
 Causes that were left at the end on the RM330:
 

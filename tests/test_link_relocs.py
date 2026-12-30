@@ -1,10 +1,11 @@
 from pathlib import Path
+import re
 import struct
 import tempfile
 import unittest
 from unittest import mock
 
-from krlib import image_align as ia, link_relocs, open_report, try_source
+from krlib import file_versions, image_align as ia, link_relocs, open_report, try_source
 from krlib.config import ConfigError
 from tests.test_image_align import BASE, RODATA, Image, aligned
 
@@ -121,6 +122,43 @@ class TrySourceTests(unittest.TestCase):
         self.assertEqual(try_source.distance([1, 2, 3], [1, 3]), 1)
         self.assertEqual(try_source.distance([1, try_source.POINTER], [1, try_source.POINTER]), 0)
         self.assertEqual(try_source.distance([1, try_source.POINTER], [1, 0xE3A00001]), 1)
+        # `bxgt lr` lies in the address range of a kernel at c0008000.
+        code = try_source.Address(0xC12FFF1E)
+        self.assertEqual(try_source.distance([1, 0xC12FFF1E], [1, code]), 0)
+        self.assertEqual(try_source.distance([1, try_source.POINTER], [1, code]), 0)
+        self.assertEqual(try_source.distance([1, 0xD12FFF1E], [1, code]), 1)
+        # Fill behind the function does not count, a missing last instruction does.
+        self.assertEqual(try_source.distance([1, 2], [1, 2, 0, 0xE320F000]), 0)
+        # Code behind the function counts only if the function goes there. 0x0a000000 is `beq` two words ahead.
+        self.assertEqual(try_source.distance([1, 2, 3], [1, 2, 3, 4, 0]), 0)
+        self.assertEqual(try_source.distance([1, 0x0A000005, 3], [1, 0x0A000000, 3, 4, 0]), 1)
+        self.assertEqual(try_source.distance([1, 0xEAFFFFFE, 3], [1, 0xEAFFFFFE, 3, 4]), 0)
+        self.assertEqual(try_source.distance([1, 2, 0], [1, 2]), 1)
+
+    def test_versions_are_ranked_over_the_whole_file(self):
+        # Every line of these sources is a function and its distance to stock.
+        def bodies(path):
+            return {n: [int(d)] for n, d in re.findall(r"int (\w+)\(void\)\n\{\n\treturn (\d+);", Path(path).read_text())}
+
+        def source(**functions):
+            return "".join(f"int {n}(void)\n{{\n\treturn {d};\n}}\n" for n, d in functions.items()).encode()
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root/"d").mkdir()
+            (root/"d/a.c").write_bytes(source(f=5, g=0, h=9))
+            (root/"d/.a.o.cmd").write_text(f"cmd_d/a.o := false -c -o d/a.o {root}/d/a.c\n")
+            (root/"System.map").write_text("c0000000 T f\nc0000004 T g\nc0000008 t elsewhere\n")
+            versions = [("v2", source(f=0, g=7, h=9, elsewhere=3), None), ("v1", source(f=6, g=0, h=4), None), ("bad", b"", None)]
+            with mock.patch.object(try_source, "bodies", bodies), mock.patch.object(try_source, "distance", lambda a, b: a[0]), \
+                    mock.patch.object(file_versions.Bench, "compile", lambda _, place, text, extra=(): (
+                        (Path(place, "o").write_bytes(text), Path(place, "o"))[1] if text else "no text")):
+                results = try_source.run(dict.fromkeys("fgh", [1])|{"elsewhere": [1]}, root, root, "d/a.c", (), versions, {})
+        ranked, names = try_source.rank(results, lambda n: 100)
+        # `elsewhere` now lives in another file. `h` is open in every version, so its body is also tried alone.
+        self.assertEqual(names, {"f", "g", "h"})
+        self.assertEqual([(total, label) for total, label, _ in ranked],
+                         [(9, "v1 [only h]"), (10, "v1"), (14, "current"), (16, "v2")])
+        self.assertIn(("bad", "no text"), results)
 
     def test_recorded_command(self):
         with tempfile.TemporaryDirectory() as folder:
