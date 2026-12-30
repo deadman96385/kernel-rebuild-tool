@@ -1,14 +1,14 @@
-"""Compare all classic ARM64 kernel exports, including symbols unused by the packaged modules."""
+"""Compare all classic kernel exports, including symbols unused by the packaged modules."""
 import argparse
 from collections import Counter
 import struct
-from . import arm64_image, stock
+from . import kernel_image, stock
 from .config import ConfigError, Device
 
 
-def table(data, symbols):
-    """Two 64-bit pointers per ksymtab entry and one absolute 32-bit CRC per entry."""
-    bounds = {}
+def table(data, symbols, pointer=8):
+    """Two pointers per ksymtab entry and one absolute 32-bit CRC per entry."""
+    entry, bounds = 2*pointer, {}
     groups = ("", "_gpl", "_gpl_future", "_unused", "_unused_gpl")
     for offset, _, name in symbols:
         if name.startswith(("__start___ksymtab", "__stop___ksymtab", "__start___kcrctab", "__stop___kcrctab")):
@@ -23,17 +23,17 @@ def table(data, symbols):
         if not all(k in bounds for k in keys):
             raise ConfigError("incomplete export or CRC boundaries "+suffix)
         a, b, c, d = (bounds[k] for k in keys)
-        if not (0 <= a <= b <= c <= d <= len(data) and (b-a)%16 == 0 and b-a == 4*(d-c)):
+        if not (0 <= a <= b <= c <= d <= len(data) and (b-a)%entry == 0 and (b-a)//entry == (d-c)/4):
             raise ConfigError("unsupported export layout "+suffix)
         if a == b:
             continue
         slots = {}
         for offset, _, name in symbols:
             if a <= offset < b and name.startswith("__ksymtab_"):
-                if offset in slots or (offset-a)%16:
+                if offset in slots or (offset-a)%entry:
                     raise ConfigError("ambiguous export slot")
                 slots[offset] = name[len("__ksymtab_"):]
-        for index, offset in enumerate(range(a, b, 16)):
+        for index, offset in enumerate(range(a, b, entry)):
             name = slots.get(offset)
             if not name or name in result:
                 raise ConfigError("missing or duplicate export at "+hex(offset))
@@ -45,13 +45,13 @@ def table(data, symbols):
 
 
 def decode(path):
-    image = arm64_image.load(path)
-    return table(image.data, image.table)
+    image = kernel_image.load(path)
+    return table(image.data, image.table, 8 if image.arch == "arm64" else 4)
 
 
 def compare(dev):
     reference = decode(dev.stock_kernel)
-    trial = decode(dev.out/"arch/arm64/boot/Image")
+    trial = decode(kernel_image.built(dev))
     actual = {}
     for line in (dev.out/"Module.symvers").read_text().splitlines():
         value, name, owner, kind, *_ = line.split()
@@ -72,7 +72,7 @@ def compare(dev):
             row[side+"_kind"] = value[1] if value else ""
         rows.append(row)
     dev.reports.mkdir(parents=True, exist_ok=True)
-    stock.write(dev.reports/"arm64-exports.tsv", rows, list(rows[0]))
+    stock.write(dev.reports/f"{dev.arch}-exports.tsv", rows, list(rows[0]))
     print("Validated", len(actual), "vmlinux entries against Module.symvers")
     print("Stock", len(reference), dict(Counter(row["status"] for row in rows)))
     return reference == trial

@@ -1,6 +1,11 @@
 import unittest
 from collections import Counter
-from krlib.arm64_source import ENTRY, ConfigError, locations, diff
+from krlib.kernel_bugs import ENTRY, ConfigError, diff, records
+from krlib import kernel_bugs
+
+
+def locations(image, table):
+    return kernel_bugs.locations(records(image, table))
 
 
 class SourceLocations(unittest.TestCase):

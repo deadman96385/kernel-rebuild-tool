@@ -1,6 +1,6 @@
 import struct
 import unittest
-from krlib.arm64_exports import table
+from krlib.kernel_exports import table
 from krlib.config import ConfigError
 
 

@@ -1,6 +1,6 @@
 import unittest
 import struct
-from krlib.arm64_debug import compare, read_sites, ConfigError
+from krlib.kernel_debug import compare, read_sites, ConfigError
 
 
 class DebugSites(unittest.TestCase):

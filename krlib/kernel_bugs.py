@@ -1,16 +1,21 @@
-"""Compare source locations in the ARM64 relative verbose diagnostic table."""
+"""Compare source locations in the BUG and WARN table."""
 import argparse
+import os
 import struct
 from collections import Counter, defaultdict
 from itertools import zip_longest
-from . import arm64_image, stock
+from . import kernel_image, stock
 from .config import Device, ConfigError
 
 ENTRY = struct.Struct("<iiHH")
+ABSOLUTE = struct.Struct("<IIHH")
 
 
-def records(image, symbols):
-    """Yield (code offset, file, flags, line) for every BUG and WARN record."""
+def records(image, symbols, origin=None):
+    """Yield (code offset, file, flags, line) for every BUG and WARN record.
+
+    ARM64 records hold distances. ARM records hold addresses, which need the origin of the image.
+    """
     def boundary(name):
         hits = [off for off, _, label in symbols if label == name]
         if len(hits) != 1:
@@ -22,7 +27,9 @@ def records(image, symbols):
         raise ConfigError("invalid diagnostic table size or range")
     for off in range(start, end, ENTRY.size):
         # On ARM64 both relative pointers use the beginning of the record.
-        code, rel, line, flags = ENTRY.unpack_from(image, off)
+        code, rel, line, flags = (ENTRY if origin is None else ABSOLUTE).unpack_from(image, off)
+        if origin is not None:
+            code, rel = code-origin-off, rel-origin-off
         pos = off + rel
         if not 0 <= off+code <= len(image)-4 or code % 4 or not 0 <= pos < len(image):
             raise ConfigError("invalid relative diagnostic reference")
@@ -32,8 +39,18 @@ def records(image, symbols):
         yield off+code, image[pos:stop], flags, line
 
 
-def locations(image, symbols):
-    return Counter((file, flags, line) for _, file, flags, line in records(image, symbols))
+def of(image):
+    """The records of a decoded image. A folder that all files share is where the kernel was built, so it is left out."""
+    if image.arch == "arm64":
+        return list(records(image.data, image.table))
+    rows = list(records(image.data, image.table, image.origin))
+    paths = {file for _, file, _, _ in rows if file.startswith(b"/")}
+    root = len(os.path.commonprefix(sorted(paths)).rpartition(b"/")[0])+1 if len(paths) > 1 else 0
+    return [(code, file[root:] if file in paths else file, flags, line) for code, file, flags, line in rows]
+
+
+def locations(entries):
+    return Counter((file, flags, line) for _, file, flags, line in entries)
 
 
 def diff(a, b):
@@ -53,9 +70,9 @@ def diff(a, b):
 
 
 def report(dev):
-    a, b = (locations(i.data, i.table) for i in arm64_image.pair(dev))
+    a, b = (locations(of(i)) for i in kernel_image.pair(dev))
     rows = list(diff(a,b))
-    path = dev.reports/"arm64-source.tsv"
+    path = dev.reports/f"{dev.arch}-source.tsv"
     stock.write(path,rows,"file flags stock_line trial_line delta occurrences reason".split())
     print(path)
     print("Stock",sum(a.values()),"trial",sum(b.values()),"exact occurrences",sum((a & b).values()))

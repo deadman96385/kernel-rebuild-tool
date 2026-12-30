@@ -1,9 +1,9 @@
-"""Locate ARM64 source differences after LTO renumbering. This diagnostic cannot certify parity."""
+"""Locate source differences of a kernel after compiler and LTO renumbering. This diagnostic cannot certify parity."""
 import argparse
 from collections import Counter, defaultdict
 import re
 
-from . import arm64_image, stock
+from . import kernel_image, stock
 from .config import Device
 
 
@@ -42,10 +42,10 @@ def drift(stock_table, trial_table):
 
 
 def report(dev):
-    a, b = arm64_image.pair(dev)
+    a, b = kernel_image.pair(dev)
     rows = list(drift(a.table, b.table))
     rows.sort(key=lambda r: (r["reason"], -abs(r["delta"]), r["symbol"]))
-    path = dev.reports/"arm64-drift.tsv"
+    path = dev.reports/f"{dev.arch}-drift.tsv"
     stock.write(path, rows, "reason kind symbol delta stock_count trial_count stock_name stock_offset stock_size trial_name trial_offset trial_size".split())
     print(path)
     for group in ("TtWw", "DdRrBb"):

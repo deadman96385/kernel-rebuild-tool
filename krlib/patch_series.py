@@ -304,7 +304,7 @@ def main(argv=None):
             print(checkout(dev, args.name))
         else:
             build(dev, args.targets, args.jobs, args.configure, args.floor)
-            print(f"Built {args.name}. Compare it with `kr.py --trial {args.name} tool arm64_report`.")
+            print(f"Built {args.name}. Compare it with `kr.py --trial {args.name} tool kernel_report`.")
 
 
 if __name__ == "__main__":

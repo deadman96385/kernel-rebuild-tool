@@ -1,4 +1,4 @@
-"""One decoded ARM64 kernel image, shared by the arm64 diagnostics so each file is decoded once."""
+"""One decoded ARM or ARM64 kernel image, shared by the kernel diagnostics so each file is decoded once."""
 from bisect import bisect_right
 from collections import defaultdict
 from functools import cached_property
@@ -17,12 +17,31 @@ def plain(name):
     return re.sub(r"\.[0-9]+(?=\.|$)", "", name)
 
 
+ARM_ONLY = {"__proc_info_begin", "__arch_info_begin"}       # from the linker script of 32-bit ARM
+
+
+def architecture(data, table):
+    """An ARM64 Image names itself. An ARM Image has no header, so its own symbols decide."""
+    if data[56:60] == b"ARM\x64":
+        return "arm64"
+    if ARM_ONLY <= {name for _, _, name in table}:
+        return "arm"
+    raise ConfigError("expected an ARM or ARM64 Image")
+
+
+def label(image, off):
+    names, away = image.locate(off)
+    text = image.string(off) if away else None
+    if text and len(text) > 3:
+        return repr(text.decode("ascii"))[:110]
+    return (min(names) if names else "?")+(f"+{away:#x}" if away else "")
+
+
 class Image:
     def __init__(self, data, origin=None, table=None):
-        if data[56:60] != b"ARM\x64":
-            raise ConfigError("expected ARM64 Image")
         self.data = data
         self.origin, self.table = (origin, table) if table is not None else builtins.symbol_table(data)
+        self.arch = architecture(data, self.table)
 
     @cached_property
     def places(self):
@@ -57,6 +76,11 @@ class Image:
             return 0, 0
         return start, names.get("_sdata", len(self.data))
 
+    def require(self, arch):
+        """A reader for one architecture finds nonsense in the other, so it must refuse."""
+        if self.arch != arch:
+            raise ConfigError(f"this check reads {arch} code, the kernel is {self.arch}")
+
     def is_code(self, off):
         return not self._init[0] <= off < self._init[1]
 
@@ -75,7 +99,8 @@ class Image:
 
     @cached_property
     def fixups(self):
-        """Offset of each instruction that may fault, to where it then continues."""
+        """Offset of each instruction that may fault, to where it then continues. ARM64 only."""
+        self.require("arm64")
         names = {n: o for o, _, n in self.table if n in ("__start___ex_table", "__stop___ex_table")}
         if len(names) != 2:
             return {}
@@ -87,7 +112,8 @@ class Image:
 
     @cached_property
     def pointers(self):
-        """Offset to target offset for every relative relocation the image carries."""
+        """Offset to target offset for every relative relocation the image carries. An ARM image has none."""
+        self.require("arm64")
         found, at = {}, self.data.find(RELATIVE)
         while at >= 0:
             if at % 8 == 0 and at >= 8 and at+16 <= len(self.data):
@@ -114,4 +140,14 @@ def pair(dev):
     if getattr(dev, "trial", None):
         from .patch_series import require_built
         require_built(dev)
-    return load(dev.stock_kernel), load(dev.out/"arch/arm64/boot/Image")
+    images = load(dev.stock_kernel), load(built(dev))
+    for image in images:
+        image.require(dev.arch)
+    return images
+
+
+def built(dev):
+    """The kernel image this device's build produces."""
+    if dev.arch not in ("arm", "arm64"):
+        raise ConfigError(f"no kernel reader for {dev.arch}")
+    return dev.out/f"arch/{dev.arch}/boot/Image"

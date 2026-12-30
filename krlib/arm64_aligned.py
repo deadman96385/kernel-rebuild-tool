@@ -5,7 +5,8 @@ import re
 from struct import unpack_from
 
 from . import arm64_flow
-from .arm64_drift import inventory
+from .kernel_drift import inventory
+from .kernel_image import label
 
 LOW = 0x3ffc00                                             # the 12-bit offset field
 CALL_CLOBBERED = tuple(range(19))+(30,)
@@ -166,14 +167,6 @@ def settle(a, b, x, y, size):
             if same_place(a, b, s, t) != "same":
                 open_["page address used directly" if f.uses.get(k) else "page address without a use"] += 1
     return sorted(set(found)), open_
-
-
-def label(image, off):
-    names, away = image.locate(off)
-    text = image.string(off) if away else None
-    if text and len(text) > 3:
-        return repr(text.decode("ascii"))[:110]
-    return (min(names) if names else "?")+(f"+{away:#x}" if away else "")
 
 
 def same_place(a, b, x, y):

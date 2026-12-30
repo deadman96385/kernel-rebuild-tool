@@ -3,7 +3,7 @@ import argparse
 import json
 import struct
 from collections import Counter, defaultdict
-from . import arm64_image, stock
+from . import kernel_image, stock
 from .config import ConfigError, Device
 
 RECORD = struct.Struct("<4QII")
@@ -105,9 +105,11 @@ def compare(left, right):
 
 
 def report(dev):
-    left, right = (list(read_sites(i.data, i.origin, i.table)) for i in arm64_image.pair(dev))
+    if dev.arch != "arm64":
+        raise ConfigError("the 32-bit layout of dynamic debug records is not supported")
+    left, right = (list(read_sites(i.data, i.origin, i.table)) for i in kernel_image.pair(dev))
     rows = list(compare(left, right))
-    path = dev.reports/"arm64-debug.tsv"
+    path = dev.reports/f"{dev.arch}-debug.tsv"
     stock.write(path, rows, ("reason file module function stock_line trial_line delta stock_flags "
                              "trial_flags stock_offset trial_offset repeated format").split())
     print(path)

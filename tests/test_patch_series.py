@@ -17,7 +17,7 @@ import unittest
 from unittest import mock
 
 import kr
-from krlib import arm64_image, link_guard, next_step, patch_series as ps, reclaim
+from krlib import kernel_image, link_guard, next_step, patch_series as ps, reclaim
 from krlib.config import ConfigError, Device
 
 MAKEFILE = """Image: a.o b.o
@@ -162,7 +162,7 @@ class Series(unittest.TestCase):
         ps.require_built(dev)
         os.environ["KR_TRIAL"] = "one"
         with self.assertRaisesRegex(ConfigError, "does not hold trial one"):
-            arm64_image.pair(Device(self.toml))
+            kernel_image.pair(Device(self.toml))
         with self.assertRaisesRegex(ConfigError, "a.c:1: error: broken"):
             self.tool("build", "two", "broken")
         os.environ["KR_TRIAL"] = "two"
@@ -317,7 +317,7 @@ class Advice(unittest.TestCase):
 
     def test_next_names_the_kernel_report(self):
         with TemporaryDirectory() as tmp:
-            dev = SimpleNamespace(reports=Path(tmp), out=Path(tmp))
+            dev = SimpleNamespace(arch="arm64", reports=Path(tmp), out=Path(tmp))
             self.assertEqual(list(next_step.kernel_steps(dev)), [])
             image = Path(tmp)/"arch/arm64/boot/Image"
             image.parent.mkdir(parents=True)

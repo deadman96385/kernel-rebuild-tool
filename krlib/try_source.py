@@ -1,7 +1,8 @@
 """Compile versions of one C file and compare its ARM functions with stock. No link, so a try takes seconds.
 
 Words the linker fills in are compared by operation and register only. This finds the right source. It proves
-nothing: rebuild and compare the whole image before counting a function. For ARM64 use `tool arm64_versions`.
+nothing: rebuild and compare the whole image before counting a function. `tool source_versions` does the same for ARM
+and ARM64 kernels and can go through every open file.
 """
 import argparse
 from bisect import bisect_right
@@ -149,6 +150,17 @@ def rank(results, size):
     return sorted(((sum(r.get(n, size(n)) for n in names), label, r) for label, r in built), key=lambda t: t[0]), names
 
 
+def environment(build, base, compiler=None):
+    """Settings for the recorded compile command of a finished build."""
+    root = Path(build).parent.parent
+    env = dict(base, LC_ALL="C", TZ="UTC", PATH=f"{root/'bin'}:/usr/bin:/bin")
+    if (root/"tmp").is_dir():                               # the isolated compiler can write only here
+        env["TMPDIR"] = str(root/"tmp")
+    if compiler:
+        env["KR_TRIAL_CC"] = str(compiler)
+    return env
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("device")
@@ -167,12 +179,7 @@ def main(argv=None):
     p.add_argument("--rows", type=int, default=10, help="versions to print")
     args = p.parse_args(argv)
     build = args.build.resolve()
-    root = build.parent.parent
-    env = dict(os.environ, LC_ALL="C", TZ="UTC", PATH=f"{root/'bin'}:/usr/bin:/bin")
-    if (root/"tmp").is_dir():                               # the isolated compiler can write only here
-        env["TMPDIR"] = str(root/"tmp")
-    if args.compiler:
-        env["KR_TRIAL_CC"] = str(args.compiler)
+    env = environment(build, os.environ, args.compiler)
     goals = bodies(args.module) if args.module else Kernel(stock.kernel_bytes(Device(args.device).stock_kernel))
     names = () if args.function == "all" else (args.function,)
     if names and goals.get(names[0]) is None:

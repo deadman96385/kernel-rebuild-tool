@@ -2,7 +2,7 @@
 import struct
 import unittest
 
-from krlib import arm64_image
+from krlib import kernel_image
 from krlib.arm64_aligned import functions, objects, same_place
 from krlib.arm64_flow import OTHER, Flow, bits, effects
 
@@ -54,7 +54,7 @@ def image(body, shift=0, table=(), extra=(), blob=()):
     symbols = [(0, "T", "_text"), (CODE, "t", "f"), (CODE+4*len(words), "t", "g"), (names["helper"], "t", "helper"),
                (names["helper"]+4, "t", "after"), (names["first"], "d", "first"), (names["second"], "d", "second"),
                (names["second"]+64, "d", "last"), *extra]
-    return arm64_image.Image(bytes(raw), BASE, sorted(symbols))
+    return kernel_image.Image(bytes(raw), BASE, sorted(symbols))
 
 
 def verdict(a, b, name="f"):
@@ -205,7 +205,7 @@ class Sorting(unittest.TestCase):
         self.assertEqual(same_place(a, a, DATA+64, DATA+8), "target")
         self.assertEqual(same_place(a, a, DATA+8, DATA+64), "target")
         # The end of `first` is also the start of `second`, which moved away in b.
-        b = arm64_image.Image(a.data, BASE, [(o+32 if n in ("second", "last") else o, k, n) for o, k, n in a.table])
+        b = kernel_image.Image(a.data, BASE, [(o+32 if n in ("second", "last") else o, k, n) for o, k, n in a.table])
         self.assertEqual(same_place(a, b, DATA+64, DATA+64), "unsure")
 
 

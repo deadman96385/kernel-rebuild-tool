@@ -8,8 +8,8 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 
-from krlib import arm64_versions
-from krlib.arm64_versions import minus, naming, owners, run, scan, score, tokens
+from krlib import source_versions
+from krlib.source_versions import minus, naming, owners, run, scan, score, tokens
 from krlib.file_versions import Bench, beside, collect, contents, grafts, history, related
 from krlib.config import ConfigError
 from tests.test_arm64_aligned import RET, adrp, kernel, ldr, words
@@ -67,10 +67,10 @@ class Tokens(unittest.TestCase):
         objects = {b"now": built(16), b"right": built(24), b"other": built(32), b"bad": "unknown type"}
         with TemporaryDirectory() as folder:
             Path(folder, "a.c").write_bytes(b"now")
-            dev = SimpleNamespace(base=Path(folder), out=Path(folder))
+            dev = SimpleNamespace(arch="arm64", base=Path(folder), out=Path(folder))
             bench = SimpleNamespace(original=Path(folder, "a.c"), judge=lambda v: (v[0], objects[v[1]]))
-            with mock.patch.object(arm64_versions, "Bench", return_value=bench), \
-                    mock.patch.object(arm64_versions.arm64_image, "pair", return_value=(kernel(field=24), kernel(shift=0x40))):
+            with mock.patch.object(source_versions, "Bench", return_value=bench), \
+                    mock.patch.object(source_versions.kernel_image, "pair", return_value=(kernel(field=24), kernel(shift=0x40))):
                 want, _, start, results = run(dev, "a.c", [(n.decode(), n, None) for n in objects])
         self.assertEqual((list(want), start), (["caller"], 2))
         self.assertEqual({label: total for label, _, total in results}, {"now": 2, "right": 0, "other": 2, "bad": "unknown type"})
@@ -110,7 +110,7 @@ class Open(unittest.TestCase):
         chance = ("v2", {"chance": ("explained", 2, 0)}, 9)
         worse = ("v0", {"fixed": ("explained", 2, 0), "same": ("no effect", 1, 1), "x": ("breaks", 0, 5)}, 6)
 
-        def judge(dev, source, *_):
+        def judge(dev, source, *_, **__):
             if source == "d/c.c":
                 raise ConfigError("the current file does not build")
             return {"fixed": {"a": 2}, "same": {"b": 1}, "chance": {"c": 2}}, {"fixed": ["helper"], "same": [], "chance": []}, 5, [
@@ -123,10 +123,10 @@ class Open(unittest.TestCase):
                 "symbol\tstatus\n"+"".join(f"{n}\tdifferent\n" for n in names)+"done\tsame\n")
             Path(folder, "arm64-patterns.tsv").write_text(
                 "pattern\tnames\tdetail\nlines\tfixed moved chance\t23 too many\nnumber\tsame\tother\n")
-            dev = SimpleNamespace(base=Path(folder), out=Path(folder), reports=Path(folder))
-            with mock.patch.object(arm64_versions, "owners", return_value=owner), \
-                    mock.patch.object(arm64_versions, "run", judge), \
-                    mock.patch.object(arm64_versions, "collect", lambda _, source, limit: ([] if source == "d/b.c" else [1]*4, 0)):
+            dev = SimpleNamespace(arch="arm64", base=Path(folder), out=Path(folder), reports=Path(folder))
+            with mock.patch.object(source_versions, "owners", return_value=owner), \
+                    mock.patch.object(source_versions, "run", judge), \
+                    mock.patch.object(source_versions, "collect", lambda _, source, limit: ([] if source == "d/b.c" else [1]*4, 0)):
                 rows = {r["function"]: r for r in scan(dev, ["repo"], report=lambda _: None)}
         self.assertEqual({n: r["result"] for n, r in rows.items()}, dict(
             fixed="explained", same="no effect", moved="line numbers", chance="line numbers", order="only registers or order", asm="assembly or unknown",
@@ -142,9 +142,9 @@ class Open(unittest.TestCase):
                    "built-in.o:drivers/b.o: 0000 d table\n")
         with TemporaryDirectory() as folder:
             Path(folder, "built-in.o").write_bytes(b"1")
-            dev = SimpleNamespace(out=Path(folder), reports=Path(folder, "reports"), environment=lambda: {"PATH": "/bin"})
-            with mock.patch.object(arm64_versions.shutil, "which", return_value="/bin/llvm-nm"), \
-                    mock.patch.object(arm64_versions.subprocess, "run", return_value=SimpleNamespace(stdout=listing)) as nm:
+            dev = SimpleNamespace(arch="arm64", out=Path(folder), reports=Path(folder, "reports"), environment=lambda: {"PATH": "/bin"})
+            with mock.patch.object(source_versions.shutil, "which", return_value="/bin/llvm-nm"), \
+                    mock.patch.object(source_versions.subprocess, "run", return_value=SimpleNamespace(stdout=listing)) as nm:
                 found = owners(dev)
                 self.assertEqual((dict(found), owners(dev)), (
                     {"probe": ["drivers/a.o"], "helper": ["drivers/a.o", "drivers/b.o"]}, found))

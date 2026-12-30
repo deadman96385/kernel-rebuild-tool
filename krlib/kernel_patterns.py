@@ -1,4 +1,4 @@
-"""Name the likely reason behind open ARM64 differences: shifted numbers, moved fields, changed text and missing calls.
+"""Name the likely reason behind open differences: shifted numbers, moved fields, changed text and missing calls.
 
 Everything here is a lead for reading source. Nothing here decides whether a function matches.
 """
@@ -8,7 +8,7 @@ from difflib import SequenceMatcher
 import re
 import subprocess
 
-from .arm64_image import TEXT
+from .kernel_image import TEXT
 
 NEAR = 0x10000                                             # functions of one driver are linked together
 LINES = 30000
@@ -162,7 +162,9 @@ def missing(a, b, rows=(), found=None):
                 users[literal_eval(quoted).encode("latin1", "replace")].add(name)
     # Only a small number of texts differs, except between unrelated kernels.
     pairs = [(x, y) for x in old for y in new if min(len(x), len(y))/max(len(x), len(y)) > .5] if len(old)*len(new) < 40000 else []
-    scores = sorted(((SequenceMatcher(None, x, y, False).ratio(), x, y) for x, y in pairs), reverse=True)
+    matchers = (SequenceMatcher(None, x, y, False) for x, y in pairs)
+    # The quick ratio is an upper limit, so nothing close is lost.
+    scores = sorted(((m.ratio(), m.a, m.b) for m in matchers if m.quick_ratio() >= .8), reverse=True)
     partner, used = {}, set()
     for score, x, y in scores:
         if score >= .8 and x not in partner and y not in used:

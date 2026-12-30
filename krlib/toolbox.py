@@ -13,6 +13,12 @@ HERE = Path(__file__).resolve().parent
 NO_DEVICE = {"independent_build"}
 
 
+# Former names, so that notes and scripts keep working. They are not listed.
+FORMER = {"arm64_report": "kernel_report", "arm64_versions": "source_versions", "arm64_calls": "kernel_calls",
+          "arm64_drift": "kernel_drift", "arm64_exports": "kernel_exports", "arm64_debug": "kernel_debug",
+          "arm64_source": "kernel_bugs"}
+
+
 def index():
     """Module name to (summary, how it takes the device)."""
     found = {}
@@ -28,6 +34,7 @@ def index():
 
 def run(device, name, args):
     name = name.replace("-", "_")
+    name = FORMER.get(name, name)
     tools = index()
     if name not in tools:
         raise ConfigError(f"unknown tool {name}. Run `tool` for the list")

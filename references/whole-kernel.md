@@ -60,20 +60,23 @@ After a comparison rule changes, compare the old builds again before making new 
 
 ### The last few hundred
 
-`tool open_report DEVICE TREE BUILD` compares one finished kernel with stock in about 20 seconds, without a profile or census. TREE is the source tree of the build and BUILD its kernel output directory. Run it after every incremental build. It lists:
+`tool kernel_report` compares one finished kernel with stock in less than a minute, without a profile or census. It is the same tool for 32-bit ARM and [ARM64](arm64-kernel.md). Source and output come from `device.toml`, or from `--tree` and `--build` for one of several builds. Run it after every incremental build. On ARM it lists:
 
 | Output | What to do |
 |---|---|
-| `lines` | Only warning or log line numbers differ. Use the release stock was built from, or add a `#line` marker |
+| `line-numbers` | Only warning or log line numbers differ. Use the release stock was built from, or add a `#line` marker. The `lines` patterns name the file, the first line and how many are missing |
 | `addresses`, `references` | The linked layout differs, not the function. Fix the other causes first. A rest that never closes points at the linker version. See [match the final link](independent-source.md#match-the-final-link) |
-| `code` | Work on the source with `try_source` |
-| `settings absent` | Stock knows an option that the tree does not have. Its Kconfig entry and the code behind it are missing, even when the option is off |
-| `symbols linkage` | A function or variable is static on one side only |
-| `symbols stock_only`, `built_only` | A missing or extra function |
+| `code` | Work on the source with `source_versions` |
+| `Settings absent` | Stock knows an option that the tree does not have. Its Kconfig entry and the code behind it are missing, even when the option is off |
+| `Symbols linkage` | A function or variable is static on one side only |
+| `Symbols stock only`, `built only` | A missing or extra function |
+| `Patterns`, `Text`, `Changed data` | One change that explains several functions, texts of one side only, and tables with other contents |
 
-`tool try_source DEVICE TREE BUILD FILE.c FUNCTION VERSION.c...` compiles complete versions of one file and counts the differing words of one function, in seconds and without a link. Give it the same file from every later release first. Single functions often come from another release than the rest of the file. Then try edits. A count of 0 is a candidate, not proof.
+The rows are in `arm-functions.tsv`, `arm-data.tsv` and the other `arm-*.tsv` files of the reports folder. `--show FUNCTION` prints one function as a diff with names in place of addresses.
 
-Give `all` as the function to judge the whole file, `--repo REPO@--all` to take every version from a Git source and `--module STOCK.ko` for a function of a module. A source that keeps the file in another folder is searched by its name. The best version of the file comes first, with the functions that it leaves open. Nothing is written to the source tree.
+`tool source_versions FILE.c --repo REPO@--all` compiles every version of a file from a Git source and compares each function with stock, in seconds and without a link. `--open` does it for every file that is open in the last report. `--file VERSION.c` adds a complete file, `--module STOCK.ko` judges a module, and `--tree` and `--build` choose the build. Start with every later release. Single functions often come from another release than the rest of the file. `explained` means equal apart from what the linker fills in. That is a candidate, not proof. A source that keeps the file in another folder is searched by its name. Nothing is written to the source tree.
+
+The former `tool open_report DEVICE TREE BUILD` and `tool try_source DEVICE TREE BUILD FILE.c FUNCTION|all VERSION.c...` still work with their old arguments. `try_source` prints the number of differing words for each version, which helps while editing one function by hand.
 
 Causes that were left at the end on the RM330:
 

@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 
-from krlib import arm64_image, arm64_report
+from krlib import kernel_image, kernel_report
 from krlib.arm64_aligned import causes, describe, difference, functions, moves, objects
 
 BASE = 0xffffff8008080000
@@ -48,7 +48,7 @@ def kernel(shift=0, called="helper", variable="counter", field=16, bit=5, text=b
     table = [(0, "T", "_text"), (at, "t", "caller.12" if shift else "caller.3"), (at+32, "A", "gap"), (helper, "t", "helper"),
              (helper+8, "t", "second"), (helper+16, "A", "pad"), (data, "d", "counter"), (data+8, "d", "other"),
              (data+16, "d", "strings"), (data+64, "d", "ops"), (data+72, "d", "end")]
-    return arm64_image.Image(bytes(raw), BASE, table)
+    return kernel_image.Image(bytes(raw), BASE, table)
 
 
 def status(a, b, name="caller"):
@@ -80,7 +80,7 @@ class Aligned(unittest.TestCase):
     def test_length_missing_and_repeated(self):
         a, b = kernel(), kernel()
         b.table = [r if r[2] != "gap" else (r[0]+4, *r[1:]) for r in b.table if r[2] != "second"]
-        b = arm64_image.Image(b.data, BASE, b.table)
+        b = kernel_image.Image(b.data, BASE, b.table)
         self.assertEqual(status(a, b)[0]["status"], "size")
         self.assertEqual(status(a, b, "second")[0]["status"], "absent")
 
@@ -95,20 +95,20 @@ class Aligned(unittest.TestCase):
         self.assertNotIn("ops", [r["symbol"] for r in objects(a, b)])
         raw = bytearray(b.data)
         struct.pack_into("<Q", raw, 0x2810, BASE+0x180+0x40+8)
-        row = next(r for r in objects(a, arm64_image.Image(bytes(raw), BASE, b.table)) if r["symbol"] == "ops")
+        row = next(r for r in objects(a, kernel_image.Image(bytes(raw), BASE, b.table)) if r["symbol"] == "ops")
         self.assertEqual((row["status"], row["reason"], row["stock"], row["trial"]), ("different", "pointer", "helper", "second"))
 
     def test_changed_initializer_and_line_number(self):
         raw = bytearray(kernel().data)
         raw[0x2000] = 7
-        rows = list(objects(kernel(), arm64_image.Image(bytes(raw), BASE, kernel().table)))
+        rows = list(objects(kernel(), kernel_image.Image(bytes(raw), BASE, kernel().table)))
         self.assertEqual([(r["symbol"], r["first"], r["reason"]) for r in rows], [("counter", "0x0", "bytes")])
         table = [(0, "T", "_text"), (0x100, "d", "f.descriptor"), (0x128, "d", "end")]
         raw = bytearray(0x200)
         raw[56:60] = b"ARM\x64"
         new = bytearray(raw)
         new[0x120] = 4
-        rows = list(objects(*(arm64_image.Image(bytes(x), BASE, table) for x in (raw, new))))
+        rows = list(objects(*(kernel_image.Image(bytes(x), BASE, table) for x in (raw, new))))
         self.assertEqual([r["status"] for r in rows], ["line"])
 
     def test_moves_ignore_single_displaced_symbols(self):
@@ -134,12 +134,12 @@ class Aligned(unittest.TestCase):
 class Report(unittest.TestCase):
     def test_summary_and_progress(self):
         a, b = kernel(), kernel(shift=0x40, bit=6)
-        with TemporaryDirectory() as folder, mock.patch.object(arm64_image, "pair", return_value=(a, b)):
-            dev = SimpleNamespace(reports=Path(folder), out=Path("/out"))
+        with TemporaryDirectory() as folder, mock.patch.object(kernel_image, "pair", return_value=(a, b)):
+            dev = SimpleNamespace(arch="arm64", stock_config=None, stock_kernel=None, reports=Path(folder), out=Path("/out"))
             parts = [list(functions(a, b)), "", "", (list(objects(a, b)), list(moves(a, b)), Counter(data=5)), (None, "")]
-            result, data, moved = arm64_report.summarize(dev, parts, dict(image="old", open={"helper": "size"}))
+            result, data, moved = kernel_report.summarize(dev, parts, dict(image="old", open={"helper": "size"}))
             self.assertEqual((result["open"], result["gained"], result["lost"]), ({"caller": "different"}, ["helper"], ["caller"]))
-            text = "\n".join(arm64_report.lines(result, data, moved))
+            text = "\n".join(kernel_report.lines(result, data, moved))
             self.assertIn("1 differ", text)
             self.assertIn("Whole image identical: False", text)
             self.assertIn("bit:1", (dev.reports/"arm64-functions.tsv").read_text())
@@ -149,6 +149,6 @@ class Report(unittest.TestCase):
             import capstone  # noqa: F401
         except ImportError:
             self.skipTest("capstone is missing")
-        with mock.patch.object(arm64_image, "pair", return_value=(kernel(), kernel(shift=0x40, bit=6))):
-            rows = [r for r in arm64_report.show(None, "caller") if r[0] in "+-"][2:]
+        with mock.patch.object(kernel_image, "pair", return_value=(kernel(), kernel(shift=0x40, bit=6))):
+            rows = [r for r in kernel_report.show(None, "caller") if r[0] in "+-"][2:]
         self.assertEqual(rows, ["-tbz w9, #5, +0x14", "+tbz w9, #6, +0x14"])

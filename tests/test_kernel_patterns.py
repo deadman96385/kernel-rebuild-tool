@@ -4,9 +4,9 @@ import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 
-from krlib import arm64_image
+from krlib import kernel_image
 from krlib.arm64_aligned import Reader
-from krlib.arm64_patterns import edit, explain, literal, missing, named, patterns, search
+from krlib.kernel_patterns import edit, explain, literal, missing, named, patterns, search
 from tests.test_arm64_aligned import BASE, RET, bl, words
 
 
@@ -73,7 +73,7 @@ def image(call, texts, pad=0):
     raw[0x400:0x400+len(blob)] = blob
     table = [(0, "T", "_text"), (0x100, "t", "caller"), (0x180, "t", "first.cfi"), (0x190, "t", "second.cfi"),
              (0x400, "T", "_etext"), (0x800, "T", "__init_begin")]
-    return arm64_image.Image(bytes(raw), BASE, table)
+    return kernel_image.Image(bytes(raw), BASE, table)
 
 
 class Sides(unittest.TestCase):
@@ -100,7 +100,7 @@ class Sides(unittest.TestCase):
 
     def test_no_sections_gives_no_list(self):
         a = image(0x180, [b"some text"])
-        bare = arm64_image.Image(a.data, BASE, [r for r in a.table if r[2] != "_etext"])
+        bare = kernel_image.Image(a.data, BASE, [r for r in a.table if r[2] != "_etext"])
         self.assertEqual(missing(a, bare), [])
 
     def test_literal(self):

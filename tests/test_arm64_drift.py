@@ -1,5 +1,5 @@
 import unittest
-from krlib.arm64_drift import drift
+from krlib.kernel_drift import drift
 
 
 class Drift(unittest.TestCase):

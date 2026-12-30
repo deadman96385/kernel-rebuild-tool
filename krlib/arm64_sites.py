@@ -3,8 +3,8 @@ from collections import Counter
 from struct import iter_unpack
 import argparse
 
-from .arm64_drift import inventory
-from . import arm64_image, stock
+from .kernel_drift import inventory
+from . import kernel_image, stock
 from .config import Device
 
 
@@ -74,7 +74,8 @@ def compare(a, b, ta, tb, stats):
 
 
 def report(dev):
-    a, b = arm64_image.pair(dev)
+    a, b = kernel_image.pair(dev)
+    a.require("arm64")
     stats = Counter()
     rows = list(compare(a.data, b.data, a.table, b.table, stats))
     rows.sort(key=lambda r: (-r["other"], -r["changed_words"], r["symbol"]))

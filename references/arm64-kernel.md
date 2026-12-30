@@ -9,7 +9,7 @@ Use this for an ARM64 kernel with built-in drivers, above all one built with Cla
 | `doctor` shows no config drift and the stock compiler | Otherwise no comparison is reliable |
 | The final linker and the binutils that stock used | On the GEM, switching to Android's binutils cut unmatched symbols from 19,218 to 6,992. This was found late |
 | Debug level | `-g0` and `-gline-tables-only` link faster but changed some functions. `doctor` prints a note when the build uses less than stock |
-| `tool arm64_exports` | Missing exports show missing drivers and options |
+| `tool kernel_exports` | Missing exports show missing drivers and options |
 
 ## 2. Work in one series of trials
 
@@ -18,20 +18,22 @@ tool patch_series add base-fixes patches/base-fixes.patch --parent FULL_COMMIT
 tool patch_series build base-fixes --configure vendor_defconfig      # the first time only
 tool patch_series save panel-order --title "Link the panel before touch"   # records the edits in work/series/tree
 tool patch_series build panel-order
-kr.py -d device.toml --trial panel-order tool arm64_report
+kr.py -d device.toml --trial panel-order tool kernel_report
 ```
 
 - `series.tsv` and `patches/` are all that must be kept. `check` replays them and compares every tree and commit.
 - All trials share `work/series/tree` and `work/series/out`. Changing trials rewrites only the files that differ. Do not clone the tree for a trial.
 - `--trial NAME` sets source, output and `reports/trials/NAME` for any command. Do not copy `device.toml`. The report refuses an output that holds another trial.
-- `arm64_report` lists gains and losses against the closest earlier trial by itself.
+- `kernel_report` lists gains and losses against the closest earlier trial by itself.
 - An incremental build is for finding causes. Repeat the final result in an empty output, twice.
 
 Put several independent fixes in one trial. Linking takes most of the time of a trial, so ten small trials cost ten links. If something is lost, the report names the functions and their files.
 
 ## 3. Read causes, not byte counts
 
-A raw comparison is misleading. One function of another length moves everything behind it, so on one GEM trial 99,036 of 107,551 functions had different bytes while a few hundred really differed. `tool arm64_report` resolves every address to a symbol or text before it compares. It takes less than a minute.
+The `kernel_*` tools and `source_versions` read 32-bit ARM as well. The `arm64_*` modules hold what only makes sense on ARM64. The former names `arm64_report`, `arm64_versions`, `arm64_calls`, `arm64_drift`, `arm64_exports`, `arm64_debug` and `arm64_source` still work, and the report files keep their `arm64-` names.
+
+A raw comparison is misleading. One function of another length moves everything behind it, so on one GEM trial 99,036 of 107,551 functions had different bytes while a few hundred really differed. `tool kernel_report` resolves every address to a symbol or text before it compares. It takes less than a minute.
 
 | Output | Use |
 |---|---|
@@ -80,14 +82,14 @@ Only `tool image_diff` decides whether the kernel equals stock.
 ## 4. Find the right version of a file
 
 ```
-tool arm64_versions drivers/scsi/ufs/ufshcd.c --repo reference/caf-history.git@--all --repo reference/r3-stable.git@--all
+tool source_versions drivers/scsi/ufs/ufshcd.c --repo reference/caf-history.git@--all --repo reference/r3-stable.git@--all
 ```
 
-To judge every open file of the last `arm64_report` at once:
+To judge every open file of the last `kernel_report` at once:
 
 ```
-tool arm64_versions --open --repo reference/caf-history.git@--all --limit 12
-tool arm64_versions --open drivers/usb --repo trials/NEXT
+tool source_versions --open --repo reference/caf-history.git@--all --limit 12
+tool source_versions --open drivers/usb --repo trials/NEXT
 ```
 
 The second form checks patches that are written but not linked yet. The results go to `arm64-versions.tsv`, one row for each open function.

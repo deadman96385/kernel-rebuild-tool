@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from krlib import file_versions, image_align as ia, link_relocs, open_report, try_source
+from krlib import file_versions, image_align as ia, kernel_report, link_relocs, try_source
 from krlib.config import ConfigError
 from tests.test_image_align import BASE, RODATA, Image, aligned
 
@@ -102,13 +102,13 @@ class CauseTests(unittest.TestCase):
 
 class ReportTests(unittest.TestCase):
     def test_settings_known_to_stock_only(self):
-        gaps = open_report.config_gaps("CONFIG_A=y\n# CONFIG_B is not set\nCONFIG_C=3\n# text\n", "CONFIG_A=y\nCONFIG_C=4\nCONFIG_D=y\n")
+        gaps = kernel_report.config_gaps("CONFIG_A=y\n# CONFIG_B is not set\nCONFIG_C=3\n# text\n", "CONFIG_A=y\nCONFIG_C=4\nCONFIG_D=y\n")
         self.assertEqual(gaps, dict(absent=["CONFIG_B"], extra=["CONFIG_D"], changed=["CONFIG_C: stock 3, built 4"]))
 
     def test_linkage_and_missing_names(self):
         a = [(0, "T", "one"), (4, "t", "two"), (8, "t", "twin"), (12, "T", "twin"), (16, "D", "gone")]
         b = [(0, "t", "one"), (4, "t", "two"), (8, "t", "twin"), (12, "b", "new")]
-        gaps = open_report.symbol_gaps(a, b)
+        gaps = kernel_report.symbol_gaps(a, b)
         self.assertEqual(gaps, dict(stock_only=["gone"], built_only=["new"], linkage=["one: stock T, built t"]))
 
 
